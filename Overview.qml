@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Effects
 import Quickshell
 import Quickshell.Io
 import Quickshell.Widgets
@@ -68,6 +69,12 @@ Item {
   property string toastText: ""
   property string wallpaperUrl: ""
 
+  // Frosted-glass backdrop: a one-shot still of the desktop, grabbed while the
+  // overlay content is still at opacity 0 (OverlayWindow reveals lazily), then
+  // blurred. A live capture would feed the overlay's own surface back into it.
+  property var shotSource: null
+  property int shotSerial: 0
+
   // ---- settings (own copy; Service reads the same file) -------------------
   readonly property string settingsPath: Quickshell.env("HOME") + "/.config/omarchy/mission-control.json"
   WatchedFile {
@@ -109,9 +116,39 @@ Item {
     readonly property real spaceBarHeight: Math.max(Style.space(84), Math.floor(panel.height * 0.20))
     readonly property real searchHeight: Math.max(Style.space(40), Style.font.heading + Style.spacing.controlPaddingY * 2)
 
+    // Frosted glass: one-shot desktop still, blurred. Only active when enabled
+    // and only until Quick Look opens (which needs to see live content).
+    Item {
+      id: glassLayer
+      anchors.fill: parent
+      visible: root.cfg().frostedGlass && root.opened && !root.quickLook && desktopShot.hasContent
+      z: -1
+
+      ScreencopyView {
+        id: desktopShot
+        anchors.fill: parent
+        captureSource: root.shotSource
+        live: false
+        paintCursor: false
+      }
+      MultiEffect {
+        anchors.fill: desktopShot
+        source: desktopShot
+        autoPaddingEnabled: false
+        blurEnabled: true
+        blur: root.cfg().glassBlur
+        blurMax: 64
+        saturation: -0.05
+      }
+    }
+
     Rectangle {
       anchors.fill: parent
-      color: Qt.rgba(0, 0, 0, root.mode === "desktop" ? 0.86 : root.shade)
+      // Lighter dim over the blur so it still reads as "smoothed desktop"; the
+      // full shade remains for the opaque desktop-mode and no-glass fallbacks.
+      color: Qt.rgba(0, 0, 0,
+        root.mode === "desktop" ? 0.86
+        : (glassLayer.visible ? root.cfg().glassDim : root.shade))
     }
 
     MouseArea {
@@ -846,6 +883,7 @@ Item {
     root.selectedIndex = -1
     root.pendingMoves = []
     root.opened = true
+    root.grabGlass()
     root.refreshSources()
     if (payload.workspace > 0) root.activeWorkspaceId = payload.workspace
     if (root.mode === "desktop") { root.resolveWallpaper(); return }
@@ -875,6 +913,20 @@ Item {
     root.appFilter = ""
     root.mode = "overview"
     root.toplevelMap = ({})
+    root.shotSource = null
+  }
+
+  // Take a single desktop still for the frosted backdrop. Dropped to null first
+  // so re-setting it forces a fresh grab; done a tick later, while OverlayWindow
+  // still holds content at opacity 0, so the capture is the clean desktop.
+  function grabGlass() {
+    if (!cfg().frostedGlass) { root.shotSource = null; return }
+    root.shotSource = null
+    root.shotSerial++
+    Qt.callLater(function () {
+      if (!root.opened || !cfg().frostedGlass) return
+      root.shotSource = panel.targetScreen
+    })
   }
 
   function dismiss() {

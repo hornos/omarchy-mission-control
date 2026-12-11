@@ -13,6 +13,9 @@ var DEFAULTS = {
   maxCapturedTiles: 60,
   liveSelectedTile: true,
   liveQuickLook: true,
+  frostedGlass: true,
+  glassBlur: 0.6,
+  glassDim: 0.32,
   hotCorners: {
     topLeft: "overview",
     topRight: "off",
@@ -35,6 +38,15 @@ function number(value, min, max, fallback) {
   var n = Number(value)
   if (!isFinite(n)) return fallback
   n = Math.floor(n)
+  if (n < min) return min
+  if (n > max) return max
+  return n
+}
+
+// Fractional clamp for 0..1-ish float settings (blur strength, dim).
+function fraction(value, min, max, fallback) {
+  var n = Number(value)
+  if (!isFinite(n)) return fallback
   if (n < min) return min
   if (n > max) return max
   return n
@@ -63,6 +75,9 @@ function merge(raw) {
     maxCapturedTiles: number(src.maxCapturedTiles, 1, 200, DEFAULTS.maxCapturedTiles),
     liveSelectedTile: boolean(src.liveSelectedTile, DEFAULTS.liveSelectedTile),
     liveQuickLook: boolean(src.liveQuickLook, DEFAULTS.liveQuickLook),
+    frostedGlass: boolean(src.frostedGlass, DEFAULTS.frostedGlass),
+    glassBlur: fraction(src.glassBlur, 0, 1, DEFAULTS.glassBlur),
+    glassDim: fraction(src.glassDim, 0, 0.9, DEFAULTS.glassDim),
     hotCorners: {},
     hotCornerDwellMs: number(src.hotCornerDwellMs, 0, 1000, DEFAULTS.hotCornerDwellMs),
     showDesktopMode: pick(src.showDesktopMode, DESKTOP_MODES, DEFAULTS.showDesktopMode),
