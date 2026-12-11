@@ -109,19 +109,22 @@ test("fuzzy + filterWindows", () => {
   assert.equal(model.filterWindows(rows, "").length, 2)
 })
 
-test("windowsForApp + appGroups", () => {
+test("windowsForApp + windowsForWorkspace + appGroups", () => {
   const rows = model.normalizeClients([
     { address: "0x1", mapped: true, class: "firefox", title: "a", workspace: { id: 1, name: "1" } },
     { address: "0x2", mapped: true, class: "firefox", title: "b", workspace: { id: 1, name: "1" } },
-    { address: "0x3", mapped: true, class: "foot", title: "c", workspace: { id: 1, name: "1" } },
+    { address: "0x3", mapped: true, class: "foot", title: "c", workspace: { id: 2, name: "2" } },
   ])
   assert.equal(model.windowsForApp(rows, "firefox").length, 2)
+  assert.equal(model.windowsForWorkspace(rows, 2).length, 1)
+  assert.equal(model.windowsForWorkspace(rows, 2)[0].address, "0x3")
+  assert.equal(model.windowsForWorkspace(rows, 99).length, 0)
   const groups = model.appGroups(rows)
   assert.equal(groups[0].appClass, "firefox")
   assert.equal(groups[0].count, 2)
 })
 
-test("workspaceEntries: own, new, guest, active", () => {
+test("workspaceEntries: shows 5 default slots (empty included) + guests", () => {
   const workspaces = [
     { id: 1, name: "1" }, { id: 2, name: "2" }, { id: 11, name: "11" },
     { id: -99, name: "special:minimized" },
@@ -131,22 +134,35 @@ test("workspaceEntries: own, new, guest, active", () => {
     { address: "0x2", workspaceId: 2, app: "b" },
   ]
   const entries = model.workspaceEntries(workspaces, windows, 0, 2)
-  const kinds = entries.map(e => e.kind)
-  assert.ok(kinds.includes("own"))
-  assert.ok(kinds.includes("guest"))
-  assert.ok(kinds.includes("new"))
-  // guests are block 1 ids
+  // Omarchy bar default: slots 1..5 always shown, even when empty
+  const own = entries.filter(e => e.kind === "own")
+  assert.deepEqual(own.map(e => e.slot), [1, 2, 3, 4, 5])
+  // empty default slots are present and selectable
+  const slot3 = entries.find(e => e.slot === 3)
+  assert.equal(slot3.occupied, false)
+  assert.equal(slot3.count, 0)
+  // no synthetic "new" card while a default slot is free
+  assert.ok(!entries.some(e => e.kind === "new"))
+  // guest from another block follows the own slots
   const guest = entries.find(e => e.kind === "guest")
   assert.equal(guest.id, 11)
-  // new slot is the first free own slot (3)
-  const news = entries.find(e => e.kind === "new")
-  assert.equal(news.slot, 3)
-  assert.equal(news.id, 3)
-  // exactly one active
+  // exactly one active, and special/minimized never a card
   assert.equal(entries.filter(e => e.active).length, 1)
   assert.equal(entries.find(e => e.active).id, 2)
-  // special never a card
   assert.ok(!entries.some(e => e.id < 0))
+})
+
+test("workspaceEntries: all 5 full adds a 'new' card at slot 6", () => {
+  const workspaces = [
+    { id: 1, name: "1" }, { id: 2, name: "2" }, { id: 3, name: "3" },
+    { id: 4, name: "4" }, { id: 5, name: "5" },
+  ]
+  const windows = workspaces.map(w => ({ address: "0x" + w.id, workspaceId: w.id }))
+  const entries = model.workspaceEntries(workspaces, windows, 0, 1)
+  const news = entries.find(e => e.kind === "new")
+  assert.ok(news, "a new-space card appears once defaults are full")
+  assert.equal(news.slot, 6)
+  assert.equal(news.id, 6)
 })
 
 test("gridColumns", () => {

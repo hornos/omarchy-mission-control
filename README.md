@@ -58,7 +58,18 @@ hl.gesture({
 })
 ```
 
-Keyboard while open: arrows/`hjkl` move, `Enter` focus, `Space` Quick Look, `x`/`m`/`f` close/minimize/float, `d` Show Desktop, `a` app exposé, `g` scope, `1`–`0` jump to a space, type to search, `Esc` close.
+Keyboard while open: arrows/`hjkl` move, `Enter` focus, `Space` Quick Look, `x`/`m`/`f` close/minimize/float, `d` Show Desktop, `a` app exposé, `g` scope, `1`–`0` preview a space (press again to switch), `Esc` back out, type to search.
+
+### Spaces
+
+The Spaces bar mirrors Omarchy's default: the focused monitor's **first five slots (1–5) always show, empty included**, then any higher occupied workspaces, then guest spaces from an unplugged monitor.
+
+- **Click a space** → previews that space's windows in the grid (a `Preview` badge marks the card). Nothing switches yet.
+- **Click it again / double‑click / press its number twice** → actually switch to it.
+- **`⟲ All windows`** (footer) or **`Esc`** → leave the preview and show the whole overview.
+- **New space:** once 1–5 are all occupied a `+` card appears for slot 6; switching to any empty slot creates it in Hyprland (and an empty slot you leave is garbage‑collected, like the bar).
+
+Open a specific space's preview directly: `omarchy-shell shell summon io.github.hornos.mission-control '{"workspace":3}'`.
 
 Settings live in `~/.config/omarchy/mission-control.json` (hot corners, capture budget, live-selected, scope, gesture profile). Defaults are safe: static captures, top-left hot corner opens the overview.
 

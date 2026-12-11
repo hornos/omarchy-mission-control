@@ -265,6 +265,13 @@ function windowsForApp(windows, appClass) {
   })
 }
 
+// All rows on a specific workspace id (used for the space-select preview).
+function windowsForWorkspace(windows, workspaceId) {
+  var id = Number(workspaceId)
+  if (!isValidWorkspaceId(id)) return []
+  return (windows || []).filter(function (w) { return Number(w.workspaceId) === id })
+}
+
 function appGroups(windows) {
   var byApp = {}
   var order = []
@@ -287,74 +294,84 @@ function appGroups(windows) {
 // inputs:
 //   workspaces: array of { id, name } from Hyprland (regular + special mixed)
 //   windows: normalized window rows (may include minimized via special flag)
-//   focusedMonitorName / focusedBlock: which block is "own"
+//   focusedBlock: which block is "own"
 //   activeId: currently focused workspace id
+//   visibleSlots: how many own slots always show, empty included (Omarchy bar = 5)
 //
-// own slots are the block's 1..10 that are occupied, plus the block's active
-// slot, plus one synthetic "new" card at the first free slot. Guest workspaces
-// (other blocks) that are currently on this monitor follow, then special/
-// minimized is never a card.
-function workspaceEntries(workspaces, windows, focusedBlock, activeId) {
+// Own slots are the block's first `visibleSlots` (occupied or not, matching the
+// bar), then any higher occupied own slots, then guest workspaces from other
+// blocks currently on this monitor. A synthetic "new" card appears only when all
+// `visibleSlots` defaults are filled, pointing at the next free slot. Special /
+// minimized workspaces are never cards.
+function workspaceEntries(workspaces, windows, focusedBlock, activeId, visibleSlots) {
   var wsList = workspaces || []
   var winList = windows || []
+  var VISIBLE = Math.max(1, Number(visibleSlots) || 5)
 
-  // ids currently existing, regular only
-  var regularIds = []
-  var byId = {}
+  var existing = {}
   for (var i = 0; i < wsList.length; i++) {
     var ws = wsList[i]
     if (!ws || isSpecialWorkspace(ws)) continue
     var id = Number(ws.id)
-    if (!isValidWorkspaceId(id)) continue
-    regularIds.push(id)
-    byId[id] = ws
+    if (isValidWorkspaceId(id)) existing[id] = ws
   }
-
-  var ownBlock = Number(focusedBlock)
-  if (!isFinite(ownBlock) || ownBlock < 0) ownBlock = blockOf(activeId)
-  if (ownBlock < 0) ownBlock = 0
-
-  // occupied own ids, sorted by slot
-  var own = regularIds.filter(function (id) { return blockOf(id) === ownBlock })
-  own.sort(function (a, b) { return a - b })
+  var ownIds = []
+  for (var k in existing) { var n = Number(k); if (blockOf(n) === Number(focusedBlock)) ownIds.push(n) }
 
   var entries = []
-  for (var o = 0; o < own.length; o++) {
-    entries.push(makeWorkspaceEntry(own[o], byId[own[o]], winList, "own", ownBlock))
+
+  // Always-on default slots, in bar order (empty ones are selectable and create
+  // the space on switch, exactly like clicking a dim slot in the bar).
+  for (var s = 1; s <= VISIBLE; s++) {
+    var sid = workspaceIdForBlockSlot(focusedBlock, s)
+    if (existing[sid]) entries.push(makeWorkspaceEntry(sid, existing[sid], winList, "own", focusedBlock))
+    else entries.push(makeEmptyEntry(sid, s, focusedBlock))
   }
 
-  // ensure the active slot is represented even if the workspace list lagged
-  var activeBlock = blockOf(activeId)
-  if (activeBlock === ownBlock) {
-    var hasActive = entries.some(function (e) { return e.id === Number(activeId) })
-    if (!hasActive && isValidWorkspaceId(activeId)) {
-      entries.push(makeWorkspaceEntry(Number(activeId), { id: Number(activeId), name: String(activeId) }, winList, "own", ownBlock))
-      entries.sort(function (a, b) { return a.slot - b.slot })
-    }
-  }
+  // Higher occupied own slots, ordered after the defaults.
+  ownIds.filter(function (id) { return id > workspaceIdForBlockSlot(focusedBlock, VISIBLE) })
+    .sort(function (a, b) { return a - b })
+    .forEach(function (id) { entries.push(makeWorkspaceEntry(id, existing[id], winList, "own", focusedBlock)) })
 
-  // guests: regular ids in other blocks that report this monitor or exist now
-  var guests = regularIds.filter(function (id) { return blockOf(id) !== ownBlock })
+  // Guests: regular workspaces from other blocks currently shown on this monitor.
+  var guests = []
+  for (var k2 in existing) {
+    var id2 = Number(k2)
+    if (!isSpecialWorkspace(existing[k2]) && blockOf(id2) !== Number(focusedBlock)) guests.push(id2)
+  }
   guests.sort(function (a, b) { return a - b })
-  for (var g = 0; g < guests.length; g++) {
-    entries.push(makeWorkspaceEntry(guests[g], byId[guests[g]], winList, "guest", ownBlock))
-  }
+  for (var g = 0; g < guests.length; g++)
+    entries.push(makeWorkspaceEntry(guests[g], existing[guests[g]], winList, "guest", focusedBlock))
 
-  // new slot
-  var freeSlot = firstFreeSlot(ownBlock, regularIds)
-  if (freeSlot > 0) {
-    var newId = workspaceIdForBlockSlot(ownBlock, freeSlot)
-    entries.push({
-      id: newId, slot: freeSlot, block: ownBlock, kind: "new",
-      label: String(freeSlot), occupied: false, active: false,
-      urgent: false, windows: [], count: 0, guestSource: null
-    })
+  // "New space" only when the default slots are all occupied: go to the first
+  // free slot at or beyond VISIBLE+1 (Hyprland creates it on the switch).
+  var allVisibleTaken = true
+  for (var s2 = 1; s2 <= VISIBLE; s2++)
+    if (!existing[workspaceIdForBlockSlot(focusedBlock, s2)]) { allVisibleTaken = false; break }
+  if (allVisibleTaken) {
+    var nextFree = VISIBLE + 1
+    while (existing[workspaceIdForBlockSlot(focusedBlock, nextFree)]) nextFree++
+    if (nextFree <= SLOTS) {
+      entries.push({
+        id: workspaceIdForBlockSlot(focusedBlock, nextFree), slot: nextFree, block: focusedBlock,
+        kind: "new", label: String(nextFree), occupied: false, active: false, urgent: false,
+        windows: [], count: 0, guestSource: null
+      })
+    }
   }
 
   for (var e = 0; e < entries.length; e++) {
     entries[e].active = entries[e].id === Number(activeId)
   }
   return entries
+}
+
+function makeEmptyEntry(id, slot, block) {
+  return {
+    id: Number(id), slot: slot, block: block, kind: "own",
+    label: String(slot), occupied: false, active: false, urgent: false,
+    windows: [], count: 0, guestSource: null
+  }
 }
 
 function makeWorkspaceEntry(id, ws, winList, kind, block) {
@@ -537,6 +554,7 @@ if (typeof module !== "undefined" && module.exports) {
     fuzzyScore: fuzzyScore,
     filterWindows: filterWindows,
     windowsForApp: windowsForApp,
+    windowsForWorkspace: windowsForWorkspace,
     appGroups: appGroups,
     workspaceEntries: workspaceEntries,
     gridColumns: gridColumns,

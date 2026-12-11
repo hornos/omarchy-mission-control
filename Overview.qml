@@ -64,6 +64,9 @@ Item {
   property int selectedIndex: -1
   property bool quickLook: false
   property bool showHelp: false
+  // A space picked in the Spaces bar: the grid previews that space's windows
+  // instead of switching. 0 = none (show the whole overview).
+  property int selectedSpaceId: 0
   property string dragAddress: ""
   property int dropTargetId: 0
   property string toastText: ""
@@ -270,12 +273,13 @@ Item {
           radius: root.radius
           readonly property bool isDropTarget: root.dragAddress !== "" && root.dropTargetId === modelData.id
           readonly property bool isActive: modelData.active
+          readonly property bool isPicked: root.selectedSpaceId === modelData.id && modelData.id > 0
           color: isDropTarget
             ? Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.18)
-            : root.background
+            : (isPicked ? Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.14) : root.background)
           borderSpec: Border.surfaceSpec("menu", "border",
-            isDropTarget ? root.accent : (isActive ? root.accent : root.borderColor),
-            Math.max(1, Style.space(isActive || isDropTarget ? 2 : 1)))
+            (isDropTarget || isPicked) ? root.accent : (isActive ? root.accent : root.borderColor),
+            Math.max(1, Style.space((isActive || isPicked || isDropTarget) ? 3 : 1)))
 
           DropArea {
             anchors.fill: parent
@@ -354,9 +358,39 @@ Item {
             }
           }
 
+          // "Previewing this space" badge on the picked card.
+          Rectangle {
+            visible: spaceCard.isPicked
+            anchors.top: parent.top
+            anchors.right: parent.right
+            anchors.margins: Style.space(6)
+            width: pickedLabel.implicitWidth + Style.space(12)
+            height: pickedLabel.implicitHeight + Style.space(6)
+            radius: height / 2
+            color: root.accent
+            Text {
+              id: pickedLabel
+              anchors.centerIn: parent
+              textFormat: Text.PlainText
+              text: strings.t("space.previewing")
+              color: root.background
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              font.bold: true
+            }
+          }
+
           MouseArea {
             anchors.fill: parent
-            onClicked: root.focusSpace(spaceCard.modelData)
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            acceptedButtons: Qt.LeftButton | Qt.BackButton
+            // Single click: select + preview. Double click: switch there.
+            onClicked: function (mouse) {
+              if (mouse.button === Qt.BackButton) { root.clearSpacePreview(); return }
+              root.focusSpace(spaceCard.modelData)
+            }
+            onDoubleClicked: root.activateSpace(spaceCard.modelData)
           }
         }
       }
@@ -600,7 +634,8 @@ Item {
           anchors.centerIn: parent
           visible: root.visibleWindows.length === 0
           textFormat: Text.PlainText
-          text: root.query ? strings.t("grid.emptyQuery") : strings.t("grid.empty")
+          text: root.selectedSpaceId > 0 ? strings.t("grid.emptySpace")
+            : (root.query ? strings.t("grid.emptyQuery") : strings.t("grid.empty"))
           color: root.foreground
           opacity: 0.85
           font.family: root.fontFamily
@@ -619,7 +654,9 @@ Item {
           anchors.left: parent.left
           anchors.verticalCenter: parent.verticalCenter
           textFormat: Text.PlainText
-          text: root.showHelp ? strings.t("hints") : strings.t("hints")
+          text: root.selectedSpaceId > 0
+            ? strings.t("hints.preview").replace("%1", String(root.selectedSpaceId))
+            : strings.t("hints")
           color: root.foreground
           opacity: 0.55
           font.family: root.fontFamily
@@ -636,6 +673,26 @@ Item {
           opacity: 0.8
           font.family: root.fontFamily
           font.pixelSize: Style.font.caption
+        }
+        // "All windows" affordance appears while previewing a single space.
+        Text {
+          id: allWindowsBtn
+          visible: root.selectedSpaceId > 0
+          anchors.right: footerRight.left
+          anchors.rightMargin: Style.space(14)
+          anchors.verticalCenter: parent.verticalCenter
+          textFormat: Text.PlainText
+          text: "⟲ " + strings.t("action.allWindows")
+          color: root.accent
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.caption
+          MouseArea {
+            anchors.fill: parent
+            anchors.margins: -6
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: root.clearSpacePreview()
+          }
         }
       }
     }
@@ -830,6 +887,9 @@ Item {
     if (root.mode === "app") {
       var cls = (root.appFilter && root.appFilter !== "active") ? root.appFilter : root.resolveActiveClass()
       base = cls ? Model.windowsForApp(root.windows, cls) : root.scopeWindows(root.windows)
+    } else if (root.selectedSpaceId > 0) {
+      // Space preview: only that workspace's windows, regardless of scope.
+      base = Model.windowsForWorkspace(root.windows, root.selectedSpaceId)
     } else {
       base = root.scopeWindows(root.windows)
       if (root.activeWorkspaceId > 0) base = root.sortCurrentFirst(base, root.activeWorkspaceId)
@@ -916,11 +976,12 @@ Item {
     root.dragAddress = ""
     root.dropTargetId = 0
     root.selectedIndex = -1
+    root.selectedSpaceId = 0
     root.pendingMoves = []
     root.opened = true
     root.grabGlass()
     root.refreshSources()
-    if (payload.workspace > 0) root.activeWorkspaceId = payload.workspace
+    if (payload.workspace > 0) { root.activeWorkspaceId = payload.workspace; root.selectedSpaceId = payload.workspace }
     if (root.mode === "desktop") { root.resolveWallpaper(); return }
     clientsProc.running = true
     if (payload.select !== "") root.pendingSelect = payload.select
@@ -943,6 +1004,7 @@ Item {
     root.quickLook = false
     root.trackingGesture = false
     root.selectedIndex = -1
+    root.selectedSpaceId = 0
     root.dragAddress = ""
     root.query = ""
     root.appFilter = ""
@@ -1009,14 +1071,37 @@ Item {
     root.queueRefresh(460)
   }
 
-  function focusSpace(entry) {
-    if (!entry) return
+  function spaceSwitchExpr(entry) {
     var expr = (entry.kind === "guest")
       ? Dispatch.focusWorkspaceId(entry.id)
       : Dispatch.focusOmarchySlot(entry.slot, root.focusedMonitorName)
     if (expr === "") expr = Dispatch.focusWorkspaceId(entry.id)
-    doDispatch(expr)
+    return expr
+  }
+
+  // Click a space: first click previews its windows; clicking the already-selected
+  // space (or the "new space" card) actually switches there.
+  function focusSpace(entry) {
+    if (!entry) return
+    if (entry.kind === "new") { activateSpace(entry); return }
+    if (root.selectedSpaceId === entry.id) { activateSpace(entry); return }
+    root.mode = "overview"
+    root.appFilter = ""
+    root.selectedSpaceId = entry.id
+    root.selectedIndex = 0
+    root.rebuildVisible()
+  }
+
+  function activateSpace(entry) {
+    if (!entry) return
+    doDispatch(spaceSwitchExpr(entry))
+    root.selectedSpaceId = 0
     dismiss()
+  }
+
+  function clearSpacePreview() {
+    root.selectedSpaceId = 0
+    root.rebuildVisible()
   }
 
   function showApp(appClass) {
@@ -1056,6 +1141,7 @@ Item {
     if (event.key === Qt.Key_Escape) {
       if (root.quickLook) root.quickLook = false
       else if (root.showHelp) root.showHelp = false
+      else if (root.selectedSpaceId > 0) root.clearSpacePreview()
       else if (root.query) { root.query = ""; root.rebuildVisible() }
       else root.dismiss()
       event.accepted = true; return

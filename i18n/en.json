@@ -7,6 +7,7 @@
   "grid.emptyQuery": "No matching windows",
   "grid.more": "+%1 more",
   "space.new": "New space",
+  "space.previewing": "Preview",
   "space.windows": { "one": "%1 window", "other": "%1 windows" },
 
   "mode.overview": "All windows",
@@ -33,6 +34,9 @@
   "badge.special": "Special",
 
   "hints": "Click to focus · drag to a space · Esc closes",
+  "hints.preview": "Previewing space %1 · click a window to go · click the space again (or press its number) to switch · Esc back",
+  "action.allWindows": "All windows",
+  "grid.emptySpace": "No windows on this space",
   "quicklook.title": "Quick Look",
   "quicklook.workspace": "Space %1",
   "quicklook.monitor": "Monitor %1"
