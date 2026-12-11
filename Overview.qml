@@ -51,6 +51,8 @@ Item {
   property var appChipGroups: []
   property var toplevelMap: ({})
   property var pendingMoves: []
+  // workspace id -> mode string ("dwindle" | "floating" | "scrolling")
+  property var modeById: ({})
   property int ignoreWorkspaceUntil: 0
 
   // ---- ui state -----------------------------------------------------------
@@ -92,6 +94,17 @@ Item {
   Component.onCompleted: settingsCache.values = Settings.parse(settingsFile.text)
   // Fallback alias so inline bindings stay short.
   function cfg() { return settingsCache.values }
+
+  // Nerd Font glyphs matching the Omarchy bar's modeGlyph().
+  function modeFor(id) {
+    var m = root.modeById[String(id)]
+    return (m === "scrolling" || m === "floating" || m === "dwindle") ? m : "dwindle"
+  }
+  function modeGlyph(mode) {
+    if (mode === "scrolling") return "󰝥"
+    if (mode === "floating") return "󰔶"
+    return "󱓻"
+  }
 
   // ---- theme / metrics ----------------------------------------------------
   property color background: Color.menu.background
@@ -256,19 +269,27 @@ Item {
         model: root.entries
         spacing: root.gap
         clip: true
+        interactive: false
         boundsBehavior: Flickable.StopAtBounds
-        interactive: contentWidth > width
         anchors.top: searchBox.bottom
         anchors.topMargin: root.gap
         anchors.left: parent.left
         anchors.right: parent.right
         height: panel.spaceBarHeight
 
+        // Size cards to the full bar width so every space is visible at once.
+        readonly property real cardWidth: {
+          var count = Math.max(1, root.entries.length)
+          var w = (width - (count - 1) * spacing) / count
+          var min = Math.round(height * 0.9)
+          return Math.max(min, Math.round(Math.min(w, height * 16 / 9)))
+        }
+
         delegate: BorderSurface {
           id: spaceCard
           required property var modelData
           required property int index
-          width: Math.round(height * 16 / 9)
+          width: spacesBar.cardWidth
           height: spacesBar.height
           radius: root.radius
           readonly property bool isDropTarget: root.dragAddress !== "" && root.dropTargetId === modelData.id
@@ -299,18 +320,32 @@ Item {
             anchors.fill: parent
             anchors.margins: Style.space(8)
 
-            Text {
+            Row {
               id: slotLabel
               anchors.top: parent.top
               anchors.left: parent.left
-              textFormat: Text.PlainText
-              text: spaceCard.modelData.kind === "new"
-                ? strings.t("space.new")
-                : (spaceCard.modelData.kind === "guest" ? "↦ " + spaceCard.modelData.slot : String(spaceCard.modelData.slot))
-              color: spaceCard.isActive ? root.accent : root.foreground
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.bodySmall
-              font.bold: true
+              spacing: Style.space(5)
+              // Mode symbol (matches the bar) beside the number, top-left.
+              Text {
+                visible: spaceCard.modelData.kind !== "new"
+                textFormat: Text.PlainText
+                text: root.modeGlyph(root.modeFor(spaceCard.modelData.id))
+                color: spaceCard.isActive ? root.accent : root.foreground
+                opacity: spaceCard.isActive ? 1 : 0.8
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.bodySmall
+                anchors.verticalCenter: parent.verticalCenter
+              }
+              Text {
+                textFormat: Text.PlainText
+                text: spaceCard.modelData.kind === "new"
+                  ? strings.t("space.new")
+                  : (spaceCard.modelData.kind === "guest" ? "↦ " + spaceCard.modelData.slot : String(spaceCard.modelData.slot))
+                color: spaceCard.isActive ? root.accent : root.foreground
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.bodySmall
+                font.bold: true
+              }
             }
 
             Text {
@@ -358,12 +393,13 @@ Item {
             }
           }
 
-          // "Previewing this space" badge on the picked card.
+          // "Previewing this space" badge on the picked card (bottom, so it
+          // never collides with the top-right window count).
           Rectangle {
             visible: spaceCard.isPicked
-            anchors.top: parent.top
-            anchors.right: parent.right
-            anchors.margins: Style.space(6)
+            anchors.bottom: parent.bottom
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.bottomMargin: Style.space(6)
             width: pickedLabel.implicitWidth + Style.space(12)
             height: pickedLabel.implicitHeight + Style.space(6)
             radius: height / 2
@@ -801,9 +837,35 @@ Item {
     }
   }
 
+  // Per-workspace layout mode, computed with the exact precedence of
+  // omarchy-hyprland-workspace-layout-current: the workspace's saved
+  // layout file, else the default layout, else Hyprland's tiledLayout. One
+  // batched call per refresh (no per-space subprocess).
+  Process {
+    id: modesProc
+    command: ["bash", "-c",
+      'md="${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/workspace-layouts"; ' +
+      'def="$(omarchy-hyprland-workspace-layout-default 2>/dev/null)"; ' +
+      'hyprctl workspaces -j | jq -r \'.[] | select(.id|type=="number") | "\(.id) \(.tiledLayout // "dwindle")"\' | ' +
+      'while read -r id tiled; do m=""; ' +
+      '[ -f "$md/$id.lua" ] && m="$(sed -n \'s/.*mode = "\\([a-z]*\\)".*/\\1/p\' "$md/$id.lua" 2>/dev/null)"; ' +
+      '[ -z "$m" ] && m="$def"; printf \'%s\\t%s\\n\' "$id" "${m:-$tiled}"; done']
+    stdout: StdioCollector {
+      onStreamFinished: {
+        var map = ({})
+        var lines = String(text || "").split("\n")
+        for (var i = 0; i < lines.length; i++) {
+          var parts = lines[i].split("\t")
+          if (parts.length === 2 && parts[0]) map[parts[0]] = parts[1]
+        }
+        root.modeById = map
+      }
+    }
+  }
+
   Timer {
     id: refreshTimer
-    onTriggered: { root.refreshSources(); clientsProc.running = true }
+    onTriggered: { root.refreshSources(); clientsProc.running = true; modesProc.running = true }
   }
   Timer { id: toastTimer; interval: 1800; onTriggered: root.toastText = "" }
 
@@ -981,6 +1043,7 @@ Item {
     root.opened = true
     root.grabGlass()
     root.refreshSources()
+    modesProc.running = true
     if (payload.workspace > 0) { root.activeWorkspaceId = payload.workspace; root.selectedSpaceId = payload.workspace }
     if (root.mode === "desktop") { root.resolveWallpaper(); return }
     clientsProc.running = true
@@ -1011,6 +1074,7 @@ Item {
     root.mode = "overview"
     root.toplevelMap = ({})
     root.shotSource = null
+    root.modeById = ({})
   }
 
   // Take a single desktop still for the frosted backdrop. Dropped to null first
