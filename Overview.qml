@@ -478,27 +478,24 @@ Item {
         anchors.bottom: footer.top
         clip: true
         boundsBehavior: Flickable.StopAtBounds
-        interactive: gridFlow.height > height
         contentWidth: width
-        contentHeight: Math.max(height, gridFlow.implicitHeight + gridFlow.y * 2)
+        contentHeight: Math.max(height, gridFlow.height + gridFlow.y * 2)
 
-        // Ideal tile size keeps a single/few windows from stretching to fill
-        // the screen; the flow is capped and centred like macOS app exposé.
-        readonly property real idealW: Style.space(288)   // 10% smaller previews
-        readonly property real idealH: Math.round(idealW * 10 / 16) + Style.space(28)
+        // Fit all tiles inside the visible box (no bottom overflow): pick the
+        // column count that maximises uniform, aspect-consistent cells.
         readonly property int n: root.visibleWindows.length
-        readonly property int cols: n <= 0 ? 1
-          : Math.max(1, Math.min(n, Math.floor((width + root.gap) / (idealW + root.gap)), 8))
-        readonly property int rows: Math.ceil(n / Math.max(1, cols))
-        readonly property real cellW: n <= 0 ? idealW
-          : Math.min((width - (cols - 1) * root.gap) / cols, idealW * 1.45)
-        readonly property real cellH: n <= 0 ? idealH
-          : Math.max(Style.space(96), Math.min((height - Math.max(0, rows - 1) * root.gap) / Math.max(1, rows),
-                idealH * 1.45))
+        readonly property var layout: Model.fitGrid(n, width, height, root.gap, 16 / 10,
+          Style.space(150), Style.space(110))
+        readonly property int cols: n <= 0 ? 0 : layout.cols
+        readonly property int rows: n <= 0 ? 0 : layout.rows
+        readonly property real cellW: n <= 0 ? 0 : Math.min(layout.cellW, Style.space(360))
+        readonly property real cellH: n <= 0 ? 0 : Math.min(layout.cellH, Style.space(248))
+        interactive: !layout.fits
 
         Flow {
           id: gridFlow
           width: Math.min(gridFlick.width, gridFlick.cols * gridFlick.cellW + Math.max(0, gridFlick.cols - 1) * root.gap)
+          height: Math.max(0, gridFlick.rows * gridFlick.cellH + Math.max(0, gridFlick.rows - 1) * root.gap)
           x: (gridFlick.width - width) / 2
           y: Math.max(0, (gridFlick.height - height) / 2)
           spacing: root.gap
@@ -550,46 +547,39 @@ Item {
                 source: root.iconFor(modelData.appClass)
               }
 
-              // Opaque pad sized to the real window rectangle so transparent /
-              // glassy windows still show their true bounds against the canvas.
+              // One rounded, clipped frame sized to the real window rectangle:
+              // an opaque pad (so glassy windows don't punch through), the
+              // capture, and a consistent rim — so every preview's border looks
+              // identical whether it letterboxes or fills.
               Rectangle {
+                id: frame
                 anchors.centerIn: canvas
                 width: shot.previewW
                 height: shot.previewH
+                radius: Math.max(0, root.radius - Style.space(6))
                 visible: shot.hasContent
                 color: root.background
-              }
-
-              // The capture, aspect-preserved (letterboxed) inside the canvas.
-              ScreencopyView {
-                id: shot
-                readonly property bool hasAspect: sourceSize.width > 0 && sourceSize.height > 0
-                readonly property real boxW: Math.max(1, canvas.width - Style.space(10))
-                readonly property real boxH: Math.max(1, canvas.height - Style.space(10))
-                readonly property real fit: hasAspect
-                  ? Math.min(boxW / sourceSize.width, boxH / sourceSize.height) : 1
-                readonly property real previewW: hasAspect ? sourceSize.width * fit : boxW
-                readonly property real previewH: hasAspect ? sourceSize.height * fit : boxH
-                anchors.centerIn: canvas
-                width: previewW
-                height: previewH
-                captureSource: (tile.captured && root.opened && tile.wayland) ? tile.wayland : null
-                live: tile.live && root.opened
-                constraintSize: Qt.size(Math.ceil(boxW * panel.devicePixelRatio),
-                                        Math.ceil(boxH * panel.devicePixelRatio))
-                paintCursor: false
-                visible: hasContent
-              }
-
-              // Thin outline marking the window's actual rectangle, so its real
-              // size reads even when the window's own background matches the pad.
-              Rectangle {
-                anchors.fill: shot
-                visible: shot.hasContent
-                color: "transparent"
                 border.width: Math.max(1, Style.space(1))
                 border.color: root.previewEdge
-                radius: Math.max(0, root.radius - Style.space(6))
+                clip: true
+
+                ScreencopyView {
+                  id: shot
+                  anchors.fill: parent
+                  readonly property bool hasAspect: sourceSize.width > 0 && sourceSize.height > 0
+                  readonly property real boxW: Math.max(1, canvas.width - Style.space(10))
+                  readonly property real boxH: Math.max(1, canvas.height - Style.space(10))
+                  readonly property real fit: hasAspect
+                    ? Math.min(boxW / sourceSize.width, boxH / sourceSize.height) : 1
+                  readonly property real previewW: hasAspect ? Math.round(sourceSize.width * fit) : boxW
+                  readonly property real previewH: hasAspect ? Math.round(sourceSize.height * fit) : boxH
+                  captureSource: (tile.captured && root.opened && tile.wayland) ? tile.wayland : null
+                  live: tile.live && root.opened
+                  constraintSize: Qt.size(Math.ceil(previewW * panel.devicePixelRatio),
+                                          Math.ceil(previewH * panel.devicePixelRatio))
+                  paintCursor: false
+                  visible: hasContent
+                }
               }
 
               // Title bar.

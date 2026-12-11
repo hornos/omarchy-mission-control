@@ -165,6 +165,29 @@ test("workspaceEntries: all 5 full adds a 'new' card at slot 6", () => {
   assert.equal(news.id, 6)
 })
 
+test("fitGrid keeps everything inside the box", () => {
+  // 6 tiles in a 1200x600 box, gap 12, ~1.6 aspect: 3 cols x 2 rows fits.
+  const g = model.fitGrid(6, 1200, 600, 12, 1.6, 96, 72)
+  assert.equal(g.rows * g.cols >= 6, true)
+  assert.ok(g.fits)
+  // total content must not exceed the box
+  const usedH = g.rows * g.cellH + (g.rows - 1) * 12
+  const usedW = g.cols * g.cellW + (g.cols - 1) * 12
+  assert.ok(usedH <= 600.5, "height fits: " + usedH)
+  assert.ok(usedW <= 1200.5, "width fits: " + usedW)
+})
+
+test("fitGrid edge cases", () => {
+  assert.equal(model.fitGrid(0, 1200, 600, 12, 1.6, 96, 72).cols, 0)
+  const one = model.fitGrid(1, 1200, 600, 12, 1.6, 96, 72)
+  assert.equal(one.cols, 1)
+  assert.equal(one.rows, 1)
+  // many tiles in a small box: still reports cellH/cellW and a fits flag
+  const many = model.fitGrid(20, 800, 400, 10, 1.6, 96, 72)
+  assert.ok(many.cols >= 1 && many.rows >= 1)
+  assert.equal(typeof many.fits, "boolean")
+})
+
 test("gridColumns", () => {
   assert.equal(model.gridColumns(0), 1)
   assert.equal(model.gridColumns(1), 1)

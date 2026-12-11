@@ -52,24 +52,25 @@ Item {
   // overlay reads service.modeById, so the symbol is already correct on open.
   property var modeById: ({})
 
+  // Absolute path to the helper, resolved next to Service.qml.
+  readonly property string modesScript: {
+    var u = String(Qt.resolvedUrl("model/space_modes.sh"))
+    return u.replace(/^file:\/\//, "")
+  }
+
   Process {
     id: modesProc
-    // Same precedence as omarchy-hyprland-workspace-layout-current:
-    // per-workspace saved layout file -> default layout -> Hyprland tiledLayout.
-    command: ["bash", "-c",
-      'md="${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/workspace-layouts"; ' +
-      'def="$(omarchy-hyprland-workspace-layout-default 2>/dev/null)"; ' +
-      'hyprctl workspaces -j | jq -r \'.[] | select(.id|type=="number") | "\(.id) \(.tiledLayout // "dwindle")"\' | ' +
-      'while read -r id tiled; do m=""; ' +
-      '[ -f "$md/$id.lua" ] && m="$(sed -n \'s/.*mode = "\\([a-z]*\\)".*/\\1/p\' "$md/$id.lua" 2>/dev/null)"; ' +
-      '[ -z "$m" ] && m="$def"; printf \'%s\\t%s\\n\' "$id" "${m:-$tiled}"; done']
+    command: ["sh", service.modesScript]
     stdout: StdioCollector {
       onStreamFinished: {
         var map = ({})
         var lines = String(text || "").split("\n")
         for (var i = 0; i < lines.length; i++) {
-          var parts = lines[i].split("\t")
-          if (parts.length === 2 && parts[0]) map[parts[0]] = parts[1]
+          var tab = lines[i].indexOf("\t")
+          if (tab <= 0) continue
+          var id = lines[i].substring(0, tab)
+          var mode = lines[i].substring(tab + 1).trim()
+          if (id && mode) map[id] = mode
         }
         service.modeById = map
       }
@@ -105,7 +106,7 @@ Item {
       if (name === "createworkspace" || name === "destroyworkspace"
           || name === "moveworkspacev2" || name === "configreloaded"
           || name === "workspacev2" || name === "openwindow" || name === "closewindow"
-          || name === "changeworkspaceid")
+          || name === "changeworkspaceid" || name === "changefloatingmode")
         service.refreshModes()
     }
   }

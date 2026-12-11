@@ -393,6 +393,42 @@ function makeWorkspaceEntry(id, ws, winList, kind, block) {
 
 // ---- layout helpers ------------------------------------------------------
 
+// Fit n tiles into a W×H box with `gap`, choosing the column count whose uniform
+// cells are largest while (a) staying within the box so nothing overflows, and
+// (b) keeping cells near the target aspect `aspect` (w/h). Returns
+// { cols, rows, cellW, cellH, fits }. When even the minimum cells can't fit,
+// fits=false and the caller may allow scrolling.
+function fitGrid(count, boxW, boxH, gap, aspect, minCellW, minCellH) {
+  var n = Math.max(0, Number(count) || 0)
+  var W = Number(boxW), H = Number(boxH)
+  var g = Math.max(0, Number(gap) || 0)
+  var a = Number(aspect) > 0 ? Number(aspect) : 1.6
+  var minW = Math.max(1, Number(minCellW) || 96)
+  var minH = Math.max(1, Number(minCellH) || 72)
+  if (n === 0 || !(W > 0) || !(H > 0))
+    return { cols: n > 0 ? 1 : 0, rows: n > 0 ? 1 : 0, cellW: 0, cellH: 0, fits: n === 0 }
+
+  var best = null
+  for (var cols = 1; cols <= n; cols++) {
+    var rows = Math.ceil(n / cols)
+    var cellW = (W - (cols - 1) * g) / cols
+    var cellH = (H - (rows - 1) * g) / rows
+    if (cellW <= 0 || cellH <= 0) continue
+    // penalise cells far from the target aspect; prefer larger area
+    var area = cellW * cellH
+    var ratioPenalty = Math.abs(Math.log((cellW / cellH) / a))
+    var score = area * (1 / (1 + ratioPenalty))
+    if (!best || score > best.score)
+      best = { cols: cols, rows: rows, cellW: cellW, cellH: cellH, score: score,
+               fits: cellW >= minW && cellH >= minH }
+  }
+  if (!best) {
+    // extremely tight: single column, let it scroll
+    return { cols: 1, rows: n, cellW: W, cellH: Math.max(minH, (H - (n - 1) * g) / n), fits: false }
+  }
+  return { cols: best.cols, rows: best.rows, cellW: best.cellW, cellH: best.cellH, fits: best.fits }
+}
+
 // Columns for `count` near-square items on a wide area.
 function gridColumns(count, maxColumns) {
   var n = Math.max(0, Number(count) || 0)
@@ -558,6 +594,7 @@ if (typeof module !== "undefined" && module.exports) {
     appGroups: appGroups,
     workspaceEntries: workspaceEntries,
     gridColumns: gridColumns,
+    fitGrid: fitGrid,
     miniWindowRects: miniWindowRects,
     moveSelection: moveSelection,
     cycleSelection: cycleSelection,
