@@ -98,6 +98,10 @@ Item {
   property color cardFill: Color.menu.selectedBackground
   property color borderColor: Color.menu.border
   property color scrim: Color.menu.scrim
+  // Preview canvas differs from a window's own background so a smaller window's
+  // real rectangle and edges stay visible (letterboxed to the true aspect).
+  readonly property color previewCanvas: Qt.rgba(0, 0, 0, 0.28)
+  readonly property color previewEdge: Qt.rgba(foreground.r, foreground.g, foreground.b, 0.62)
   readonly property int radius: Style.cornerRadius
   property string fontFamily: Style.font.family
   property real shade: 0.72
@@ -449,43 +453,74 @@ Item {
               Behavior on scale { NumberAnimation { duration: Style.duration(90); easing.type: Easing.OutCubic } }
               clip: true
 
+              // Letterbox canvas: a tone distinct from a window's own background
+              // (which often equals the card colour) so a smaller window's true
+              // rectangle and edges remain visible instead of blending in.
               Rectangle {
+                id: canvas
                 anchors.fill: parent
-                anchors.margins: Style.space(4)
-                color: "black"
-                opacity: 0.35
-                radius: Math.max(0, root.radius - Style.space(2))
-                visible: !shot.hasContent || !tile.captured
+                anchors.leftMargin: Style.space(5)
+                anchors.rightMargin: Style.space(5)
+                anchors.topMargin: Style.space(5)
+                anchors.bottom: titleBar.top
+                anchors.bottomMargin: Style.space(5)
+                radius: Math.max(0, root.radius - Style.space(3))
+                color: root.previewCanvas
               }
 
-              // Opaque backing behind the capture so glassy windows don't punch holes.
+              // Placeholder icon when there is no live capture.
+              IconImage {
+                anchors.centerIn: canvas
+                visible: !shot.hasContent
+                implicitSize: Math.min(canvas.width, canvas.height) * 0.4
+                source: root.iconFor(modelData.appClass)
+              }
+
+              // Opaque pad sized to the real window rectangle so transparent /
+              // glassy windows still show their true bounds against the canvas.
               Rectangle {
-                anchors.fill: shot
-                color: root.background
+                anchors.centerIn: canvas
+                width: shot.previewW
+                height: shot.previewH
                 visible: shot.hasContent
+                color: root.background
               }
 
+              // The capture, aspect-preserved (letterboxed) inside the canvas.
               ScreencopyView {
                 id: shot
-                anchors.fill: parent
-                anchors.margins: Style.space(4)
+                readonly property bool hasAspect: sourceSize.width > 0 && sourceSize.height > 0
+                readonly property real boxW: Math.max(1, canvas.width - Style.space(10))
+                readonly property real boxH: Math.max(1, canvas.height - Style.space(10))
+                readonly property real fit: hasAspect
+                  ? Math.min(boxW / sourceSize.width, boxH / sourceSize.height) : 1
+                readonly property real previewW: hasAspect ? sourceSize.width * fit : boxW
+                readonly property real previewH: hasAspect ? sourceSize.height * fit : boxH
+                anchors.centerIn: canvas
+                width: previewW
+                height: previewH
                 captureSource: (tile.captured && root.opened && tile.wayland) ? tile.wayland : null
                 live: tile.live && root.opened
-                constraintSize: Qt.size(Math.ceil(width * panel.devicePixelRatio),
-                                        Math.ceil(height * panel.devicePixelRatio))
+                constraintSize: Qt.size(Math.ceil(boxW * panel.devicePixelRatio),
+                                        Math.ceil(boxH * panel.devicePixelRatio))
                 paintCursor: false
                 visible: hasContent
               }
 
-              IconImage {
-                anchors.centerIn: parent
-                visible: !shot.hasContent
-                implicitSize: Math.min(parent.width, parent.height) * 0.4
-                source: root.iconFor(modelData.appClass)
+              // Thin outline marking the window's actual rectangle, so its real
+              // size reads even when the window's own background matches the pad.
+              Rectangle {
+                anchors.fill: shot
+                visible: shot.hasContent
+                color: "transparent"
+                border.width: Math.max(1, Style.space(1))
+                border.color: root.previewEdge
+                radius: Math.max(0, root.radius - Style.space(6))
               }
 
               // Title bar.
               Rectangle {
+                id: titleBar
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.bottom: parent.bottom
