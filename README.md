@@ -62,7 +62,7 @@ Keyboard while open: arrows/`hjkl` move, `Enter` focus, `Space` Quick Look, `x`/
 
 ### Spaces
 
-The Spaces bar mirrors Omarchy's default: the focused monitor's **first five slots (1–5) always show, empty included**, then any higher occupied workspaces, then guest spaces from an unplugged monitor.
+The Spaces bar mirrors Omarchy's default: the focused monitor's **first five slots (1–5) always show, empty included**, sized to fit the full width so every space is visible at once, then any higher occupied workspaces, then guest spaces from an unplugged monitor. Each card shows its **workspace layout mode as a glyph beside the number** (floating `󰔶`, scrolling `󰝥`, tiled `󱓻`), read with the same precedence as Omarchy's bar.
 
 - **Click a space** → previews that space's windows in the grid (a `Preview` badge marks the card). Nothing switches yet.
 - **Click it again / double‑click / press its number twice** → actually switch to it.
