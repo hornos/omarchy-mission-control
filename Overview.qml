@@ -42,6 +42,9 @@ Item {
   // ---- host contract ------------------------------------------------------
   property bool opened: false
   property bool trackingGesture: false
+  // The always-loaded Service singleton (injected by the shell). It owns the
+  // workspace-mode map so symbols are ready before the overlay opens.
+  property var service: null
 
   // ---- model state --------------------------------------------------------
   property var rawClients: []
@@ -51,8 +54,6 @@ Item {
   property var appChipGroups: []
   property var toplevelMap: ({})
   property var pendingMoves: []
-  // workspace id -> mode string ("dwindle" | "floating" | "scrolling")
-  property var modeById: ({})
   property int ignoreWorkspaceUntil: 0
 
   // ---- ui state -----------------------------------------------------------
@@ -95,9 +96,12 @@ Item {
   // Fallback alias so inline bindings stay short.
   function cfg() { return settingsCache.values }
 
-  // Nerd Font glyphs matching the Omarchy bar's modeGlyph().
+  // Reactive read of the service-owned workspace mode map (Nerd Font glyphs match
+  // the Omarchy bar). service.modeById is a property access, so the card re-renders
+  // when the service refreshes it.
   function modeFor(id) {
-    var m = root.modeById[String(id)]
+    var map = (service && service.modeById) ? service.modeById : ({})
+    var m = map[String(id)]
     return (m === "scrolling" || m === "floating" || m === "dwindle") ? m : "dwindle"
   }
   function modeGlyph(mode) {
@@ -480,7 +484,7 @@ Item {
 
         // Ideal tile size keeps a single/few windows from stretching to fill
         // the screen; the flow is capped and centred like macOS app exposé.
-        readonly property real idealW: Style.space(320)
+        readonly property real idealW: Style.space(288)   // 10% smaller previews
         readonly property real idealH: Math.round(idealW * 10 / 16) + Style.space(28)
         readonly property int n: root.visibleWindows.length
         readonly property int cols: n <= 0 ? 1
@@ -837,35 +841,16 @@ Item {
     }
   }
 
-  // Per-workspace layout mode, computed with the exact precedence of
-  // omarchy-hyprland-workspace-layout-current: the workspace's saved
-  // layout file, else the default layout, else Hyprland's tiledLayout. One
-  // batched call per refresh (no per-space subprocess).
-  Process {
-    id: modesProc
-    command: ["bash", "-c",
-      'md="${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/workspace-layouts"; ' +
-      'def="$(omarchy-hyprland-workspace-layout-default 2>/dev/null)"; ' +
-      'hyprctl workspaces -j | jq -r \'.[] | select(.id|type=="number") | "\(.id) \(.tiledLayout // "dwindle")"\' | ' +
-      'while read -r id tiled; do m=""; ' +
-      '[ -f "$md/$id.lua" ] && m="$(sed -n \'s/.*mode = "\\([a-z]*\\)".*/\\1/p\' "$md/$id.lua" 2>/dev/null)"; ' +
-      '[ -z "$m" ] && m="$def"; printf \'%s\\t%s\\n\' "$id" "${m:-$tiled}"; done']
-    stdout: StdioCollector {
-      onStreamFinished: {
-        var map = ({})
-        var lines = String(text || "").split("\n")
-        for (var i = 0; i < lines.length; i++) {
-          var parts = lines[i].split("\t")
-          if (parts.length === 2 && parts[0]) map[parts[0]] = parts[1]
-        }
-        root.modeById = map
-      }
-    }
-  }
-
+  // Per-workspace layout modes live in the always-loaded Service (kept fresh on
+  // Hyprland events) so the Spaces bar shows the right glyph before the overlay
+  // opens. The overlay just reads service.modeById via modeFor().
   Timer {
     id: refreshTimer
-    onTriggered: { root.refreshSources(); clientsProc.running = true; modesProc.running = true }
+    onTriggered: {
+      root.refreshSources()
+      clientsProc.running = true
+      if (service && typeof service.refreshModes === "function") service.refreshModes()
+    }
   }
   Timer { id: toastTimer; interval: 1800; onTriggered: root.toastText = "" }
 
@@ -1043,7 +1028,7 @@ Item {
     root.opened = true
     root.grabGlass()
     root.refreshSources()
-    modesProc.running = true
+    if (service && typeof service.refreshModes === "function") service.refreshModes()
     if (payload.workspace > 0) { root.activeWorkspaceId = payload.workspace; root.selectedSpaceId = payload.workspace }
     if (root.mode === "desktop") { root.resolveWallpaper(); return }
     clientsProc.running = true
@@ -1074,7 +1059,6 @@ Item {
     root.mode = "overview"
     root.toplevelMap = ({})
     root.shotSource = null
-    root.modeById = ({})
   }
 
   // Take a single desktop still for the frosted backdrop. Dropped to null first

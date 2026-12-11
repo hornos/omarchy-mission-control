@@ -40,6 +40,74 @@ Item {
   Component.onCompleted: {
     settingsCache.values = Settings.parse(settingsFile.text)
     service.recoverDesktop()
+    service.refreshModes()
+  }
+
+  // ---- workspace layout modes (warm before the overlay opens) --------------
+  //
+  // The Spaces bar shows each space's mode as a glyph. The overlay is transient,
+  // so the map lives here in the always-loaded service and is kept fresh on the
+  // Hyprland events that can change a workspace's layout: creation/destroy/move,
+  // config reload, and a focus switch (mode files are written lazily). The
+  // overlay reads service.modeById, so the symbol is already correct on open.
+  property var modeById: ({})
+
+  Process {
+    id: modesProc
+    // Same precedence as omarchy-hyprland-workspace-layout-current:
+    // per-workspace saved layout file -> default layout -> Hyprland tiledLayout.
+    command: ["bash", "-c",
+      'md="${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/workspace-layouts"; ' +
+      'def="$(omarchy-hyprland-workspace-layout-default 2>/dev/null)"; ' +
+      'hyprctl workspaces -j | jq -r \'.[] | select(.id|type=="number") | "\(.id) \(.tiledLayout // "dwindle")"\' | ' +
+      'while read -r id tiled; do m=""; ' +
+      '[ -f "$md/$id.lua" ] && m="$(sed -n \'s/.*mode = "\\([a-z]*\\)".*/\\1/p\' "$md/$id.lua" 2>/dev/null)"; ' +
+      '[ -z "$m" ] && m="$def"; printf \'%s\\t%s\\n\' "$id" "${m:-$tiled}"; done']
+    stdout: StdioCollector {
+      onStreamFinished: {
+        var map = ({})
+        var lines = String(text || "").split("\n")
+        for (var i = 0; i < lines.length; i++) {
+          var parts = lines[i].split("\t")
+          if (parts.length === 2 && parts[0]) map[parts[0]] = parts[1]
+        }
+        service.modeById = map
+      }
+    }
+  }
+
+  // Debounce bursts of workspace events into one batched read.
+  Timer {
+    id: modesTimer
+    interval: 150
+    onTriggered: modesProc.running = true
+  }
+  function refreshModes() { modesTimer.restart() }
+
+  // Nerd Font glyphs matching the Omarchy bar's modeGlyph().
+  function modeFor(id) {
+    var m = service.modeById[String(id)]
+    return (m === "scrolling" || m === "floating" || m === "dwindle") ? m : "dwindle"
+  }
+  function modeGlyph(mode) {
+    if (mode === "scrolling") return "󰝥"
+    if (mode === "floating") return "󰔶"
+    return "󱓻"
+  }
+
+  Connections {
+    target: Hyprland
+    function onRawEvent(event) {
+      if (!event) return
+      var name = String(event.name || "")
+      // Anything that can create/destroy a workspace, move it between monitors,
+      // change which workspace is active, or rewrite a mode file.
+      if (name === "createworkspace" || name === "destroyworkspace"
+          || name === "moveworkspacev2" || name === "configreloaded"
+          || name === "workspacev2" || name === "openwindow" || name === "closewindow"
+          || name === "changeworkspaceid")
+        service.refreshModes()
+    }
   }
 
   // ---- trigger helpers ----------------------------------------------------
