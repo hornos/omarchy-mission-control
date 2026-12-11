@@ -26,8 +26,9 @@ import "model/Settings.js" as Settings
 // per-open overlay churn implicated in Quickshell issue #22584.
 //
 // Modes: "overview" (grouped by space), "app" (one app's windows), "desktop"
-// (visual Show Desktop). Delegates are inlined so the drag source and the
-// space-card DropAreas share one visual tree.
+// (visual Show Desktop). Drag-to-space is resolved by hit-testing the tile
+// DragHandler's scene position against the space cards (DropArea did not
+// deliver drops inside this layer overlay).
 Item {
   id: root
 
@@ -72,6 +73,7 @@ Item {
   property int selectedSpaceId: 0
   property string dragAddress: ""
   property int dropTargetId: 0
+  property point dragPoint: Qt.point(-1, -1)
   property string toastText: ""
   property string wallpaperUrl: ""
 
@@ -306,19 +308,10 @@ Item {
             (isDropTarget || isPicked) ? root.accent : (isActive ? root.accent : root.borderColor),
             Math.max(1, Style.space((isActive || isPicked || isDropTarget) ? 3 : 1)))
 
-          DropArea {
-            anchors.fill: parent
-            keys: ["omarchy-mc-window"]
-            onEntered: root.dropTargetId = spaceCard.modelData.id
-            onExited: if (root.dropTargetId === spaceCard.modelData.id) root.dropTargetId = 0
-            onDropped: function (drop) {
-              if (root.dragAddress !== "")
-                root.moveWindow(root.dragAddress, spaceCard.modelData.id, root.labelFor(root.dragAddress))
-              root.dragAddress = ""
-              root.dropTargetId = 0
-              drop.accept()
-            }
-          }
+          // Drop targeting is done manually from the tile DragHandler (see
+          // updateDropTarget()): QQuick DropArea did not receive drop events for
+          // the drag started by a DragHandler inside this layer overlay, so we
+          // hit-test the drag position against the space cards instead.
 
           Item {
             anchors.fill: parent
@@ -624,17 +617,34 @@ Item {
                 }
               }
 
-              Drag.active: tileDrag.active
-              Drag.keys: ["omarchy-mc-window"]
-              Drag.hotSpot.x: width / 2
-              Drag.hotSpot.y: height / 2
-
               DragHandler {
                 id: tileDrag
                 target: null
                 onActiveChanged: {
-                  if (active) root.dragAddress = modelData.address
-                  else { tile.Drag.drop(); if (root.dragAddress === modelData.address) root.dragAddress = "" }
+                  if (active) {
+                    root.dragAddress = modelData.address
+                    root.dragPoint = tileDrag.centroid.scenePosition
+                    dragSampler.restart()
+                  } else {
+                    dragSampler.stop()
+                    var target = root.resolveDropTargetAt(root.dragPoint.x, root.dragPoint.y)
+                    if (target > 0 && target !== Number(modelData.workspaceId))
+                      root.moveWindow(modelData.address, target, modelData.app)
+                    root.dragAddress = ""
+                    root.dropTargetId = 0
+                  }
+                }
+              }
+              // Sample the drag position so the hovered space card highlights live
+              // and the release resolves the correct target.
+              Timer {
+                id: dragSampler
+                interval: 30
+                repeat: true
+                running: tileDrag.active
+                onTriggered: {
+                  root.dragPoint = tileDrag.centroid.scenePosition
+                  root.dropTargetId = root.resolveDropTargetAt(root.dragPoint.x, root.dragPoint.y)
                 }
               }
 
@@ -1107,6 +1117,26 @@ Item {
     if (label) root.toast(strings.t("toast.moved").replace("%1", label).replace("%2", Model.slotOf(workspaceId)))
     root.ignoreWorkspaceUntil = Date.now() + 500
     root.queueRefresh(460)
+  }
+
+  // Resolve which space card is under a scene point (DragHandler centroid).
+  // Returns the workspace id to move onto, or 0. "new" cards target the next
+  // free slot (still a valid id).
+  function resolveDropTargetAt(sx, sy) {
+    if (sx < 0 || sy < 0) return 0
+    var list = spacesBar
+    if (!list) return 0
+    for (var i = 0; i < root.entries.length; i++) {
+      var item = list.itemAtIndex(i)
+      if (!item) continue
+      var top = item.mapToItem(null, 0, 0)
+      if (!top) continue
+      if (sx >= top.x && sx < top.x + item.width && sy >= top.y && sy < top.y + item.height) {
+        var e = root.entries[i]
+        return (e && e.id > 0) ? e.id : 0
+      }
+    }
+    return 0
   }
 
   function spaceSwitchExpr(entry) {
