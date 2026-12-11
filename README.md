@@ -4,6 +4,14 @@ A macOS Mission Control-style overview for the [Omarchy](https://omarchy.org/) s
 
 **Status: implemented and running.** The plugin exists as `io.github.hornos.mission-control` and loads in the Omarchy shell on this machine (Omarchy 4.6.1, Hyprland 0.57.2 Lua config, Quickshell 0.3.2, one 1920×1080 `eDP-1`, Intel Sandy Bridge iGPU + AMD Turks dGPU). The model layer has 34 passing unit tests; the overlay, app exposé, Show Desktop, Quick Look, hot corner, search, keyboard navigation and window actions were verified live with zero QML errors.
 
+## Install
+
+```bash
+omarchy plugin add https://github.com/hornos/omarchy-mission-control.git --enable
+```
+
+Then restart the shell so the keep‑loaded overlay mounts (`omarchy restart shell`). See [Usage](#use) for how to open it.
+
 ## Runtime layout
 
 | File | Role |
@@ -16,14 +24,15 @@ A macOS Mission Control-style overview for the [Omarchy](https://omarchy.org/) s
 | `model/Settings.js` | Defaults + validation for `~/.config/omarchy/mission-control.json` |
 | `i18n/en.json` | English strings (Omarchy falls back to English for other languages) |
 
-## Install / develop
+## Development (local checkout)
 
 ```bash
 omarchy plugin validate .
+node --test test/          # 34 model/dispatch/settings tests
+# Live-test from this folder (no push): copy into the plugins dir and enable.
 DEST=~/.config/omarchy/plugins/io.github.hornos.mission-control
 mkdir -p "$DEST" && cp -r manifest.json Overview.qml Service.qml model i18n "$DEST"/
 omarchy plugin enable io.github.hornos.mission-control
-node --test test/          # 34 model/dispatch/settings tests
 ```
 
 Because the overlay is `keepLoaded`, editing `Overview.qml` needs a shell restart to recompile it (`omarchy restart shell`); `Service.qml` and the model files reload on save.
