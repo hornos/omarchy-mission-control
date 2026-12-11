@@ -33,9 +33,10 @@
   "badge.floating": "Floating",
   "badge.special": "Special",
 
-  "hints": "Click to focus · drag to a space · Esc closes",
+  "hints": "Click to focus · drag to a space · w all apps · Esc closes",
   "hints.preview": "Previewing space %1 · click a window to go · click the space again (or press its number) to switch · Esc back",
   "action.allWindows": "All windows",
+  "action.showAllApps": "All apps",
   "grid.emptySpace": "No windows on this space",
   "quicklook.title": "Quick Look",
   "quicklook.workspace": "Space %1",

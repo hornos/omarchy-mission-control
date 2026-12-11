@@ -20,6 +20,11 @@ First working release of the Mission Control shell plugin
 - **Show Desktop** — a visual wallpaper mode (`{"mode":"desktop"}`), with a
   tagged special‑workspace crash‑recovery path in the service for a future true
   hide.
+- **Window previews** — every tile shows its title plus an accent `(N)` tag for
+  the space it lives on (`(min)` for minimized), always visible even for long
+  titles.
+- **All apps button** — a header pill (and the `w` key) that returns to the
+  initial state: all windows across all apps/spaces.
 - **Quick Look** — enlarged live preview with Focus/Close/Minimize/Float/
   Fullscreen actions.
 - **Window actions** — focus, close, minimize (Omarchy dock convention),

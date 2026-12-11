@@ -268,6 +268,36 @@ Item {
         }
       }
 
+      // "All apps" button: returns to the initial all-windows state.
+      BorderSurface {
+        id: allAppsBtn
+        anchors.left: parent.left
+        anchors.verticalCenter: searchBox.verticalCenter
+        width: allAppsLabel.implicitWidth + Style.space(28)
+        height: searchBox.height
+        radius: height / 2
+        color: root.showingAll ? Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.22) : root.cardFill
+        borderSpec: Border.surfaceSpec("menu", "border",
+          root.showingAll ? root.accent : root.borderColor,
+          Math.max(1, Style.space(root.showingAll ? 2 : 1)))
+        Text {
+          id: allAppsLabel
+          anchors.centerIn: parent
+          textFormat: Text.PlainText
+          text: "󰀹  " + strings.t("action.showAllApps")
+          color: root.showingAll ? root.accent : root.foreground
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.body
+          font.bold: root.showingAll
+        }
+        MouseArea {
+          anchors.fill: parent
+          hoverEnabled: true
+          cursorShape: Qt.PointingHandCursor
+          onClicked: root.showAllApps()
+        }
+      }
+
       // Spaces bar ------------------------------------------------------------
       ListView {
         id: spacesBar
@@ -583,19 +613,35 @@ Item {
                 anchors.bottom: parent.bottom
                 height: tileLabel.implicitHeight + Style.space(10)
                 color: Qt.rgba(0, 0, 0, 0.5)
-                Text {
-                  id: tileLabel
+                // Title + always-visible "(space)" tag, kept clear of the badges.
+                Row {
+                  id: titleGroup
                   anchors.left: parent.left
+                  anchors.leftMargin: Style.space(8)
                   anchors.right: badgeRow.left
                   anchors.rightMargin: Style.space(6)
                   anchors.verticalCenter: parent.verticalCenter
-                  anchors.leftMargin: Style.space(8)
-                  textFormat: Text.PlainText
-                  text: Model.clampText(modelData.title, 80)
-                  color: "white"
-                  font.family: root.fontFamily
-                  font.pixelSize: Style.font.caption
-                  elide: Text.ElideRight
+                  spacing: Style.space(4)
+
+                  Text {
+                    id: tileLabel
+                    width: Math.min(implicitWidth, parent.width - spaceTag.width - parent.spacing)
+                    textFormat: Text.PlainText
+                    text: Model.clampText(modelData.title, 80)
+                    color: "white"
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.caption
+                    elide: Text.ElideRight
+                  }
+                  Text {
+                    id: spaceTag
+                    textFormat: Text.PlainText
+                    text: root.spaceSuffix(modelData)
+                    color: root.accent
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.caption
+                    font.bold: true
+                  }
                 }
                 Row {
                   id: badgeRow
@@ -1179,6 +1225,29 @@ Item {
     root.rebuildVisible()
   }
 
+  // Return to the initial state: every window, all apps, no single-space filter.
+  function showAllApps() {
+    root.mode = "overview"
+    root.appFilter = ""
+    root.selectedSpaceId = 0
+    root.quickLook = false
+    root.selectedIndex = 0
+    root.rebuildVisible()
+    Qt.callLater(function () { if (root.opened) keyCatcher.forceActiveFocus() })
+  }
+
+  // Whether the "All apps" button is the current state (used for its style).
+  readonly property bool showingAll: root.mode === "overview" && root.appFilter === ""
+    && root.selectedSpaceId === 0 && root.query === ""
+
+  // "(N)" space tag appended to a tile title; "(min)" for minimized windows.
+  function spaceSuffix(w) {
+    if (!w) return ""
+    if (w.minimized) return "(min)"
+    var slot = Number(w.workspaceId) > 0 ? Model.slotOf(w.workspaceId) : 0
+    return slot > 0 ? "(" + String(slot) + ")" : ""
+  }
+
   function actionLabel(kind) {
     if (kind === "focus") return strings.t("action.focus")
     if (kind === "close") return strings.t("action.close")
@@ -1245,6 +1314,7 @@ Item {
     if (event.key === Qt.Key_D) { root.mode = "desktop"; root.quickLook = false; root.resolveWallpaper(); event.accepted = true; return }
     if (event.key === Qt.Key_A) { var wa = root.windowAt(root.selectedIndex); if (wa) root.showApp(wa.appClass || wa.app); event.accepted = true; return }
     if (event.key === Qt.Key_G) { root.scope = root.scope === "monitor" ? "all" : "monitor"; root.rebuild(); event.accepted = true; return }
+    if (event.key === Qt.Key_W) { root.showAllApps(); event.accepted = true; return }
     if (event.key === Qt.Key_Question) { root.showHelp = !root.showHelp; event.accepted = true; return }
 
     if (!event.modifiers && event.text && event.text.length === 1) {

@@ -58,7 +58,7 @@ hl.gesture({
 })
 ```
 
-Keyboard while open: arrows/`hjkl` move, `Enter` focus, `Space` Quick Look, `x`/`m`/`f` close/minimize/float, `d` Show Desktop, `a` app exposé, `g` scope, `1`–`0` preview a space (press again to switch), `Esc` back out, type to search.
+Keyboard while open: arrows/`hjkl` move, `Enter` focus, `Space` Quick Look, `x`/`m`/`f` close/minimize/float, `d` Show Desktop, `a` app exposé, `w` (or the **All apps** button) back to all windows, `g` scope, `1`–`0` preview a space (press again to switch), `Esc` back out, type to search.
 
 ### Spaces
 
