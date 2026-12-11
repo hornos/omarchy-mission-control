@@ -1,0 +1,1042 @@
+import QtQuick
+import Quickshell
+import Quickshell.Io
+import Quickshell.Widgets
+import Quickshell.Wayland
+import Quickshell.Hyprland
+import qs.Commons
+import qs.Commons as Commons
+import qs.Ui
+import "model/OverviewModel.js" as Model
+import "model/Dispatch.js" as Dispatch
+import "model/Settings.js" as Settings
+
+// Mission Control for Omarchy — the overlay surface.
+//
+// One keep-loaded OverlayWindow. Window metadata comes from `hyprctl clients -j`
+// (full fields: tags, floating, fullscreen, groups), matched to Quickshell
+// toplevels by normalised address for the ScreencopyView capture source.
+// Workspace/monitor models come from the Quickshell Hyprland singletons. Every
+// window operation is a Lua dispatch built and validated in model/Dispatch.js.
+//
+// Capture policy is static-first: thumbnails are single-shot; only the selected
+// tile and Quick Look stream live, and the whole grid is capped. That keeps the
+// surface usable on weak GPUs (Intel HD 3000 / AMD Turks) and avoids the
+// per-open overlay churn implicated in Quickshell issue #22584.
+//
+// Modes: "overview" (grouped by space), "app" (one app's windows), "desktop"
+// (visual Show Desktop). Delegates are inlined so the drag source and the
+// space-card DropAreas share one visual tree.
+Item {
+  id: root
+
+  property string omarchyPath: Quickshell.env("OMARCHY_PATH")
+  property var shell: null
+  property var manifest: null
+  readonly property string pluginId: (manifest && manifest.id)
+    ? String(manifest.id) : "io.github.hornos.mission-control"
+
+  Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
+
+  // ---- host contract ------------------------------------------------------
+  property bool opened: false
+  property bool trackingGesture: false
+
+  // ---- model state --------------------------------------------------------
+  property var rawClients: []
+  property var windows: []
+  property var entries: []
+  property var visibleWindows: []
+  property var appChipGroups: []
+  property var toplevelMap: ({})
+  property var pendingMoves: []
+  property int ignoreWorkspaceUntil: 0
+
+  // ---- ui state -----------------------------------------------------------
+  property string mode: "overview"
+  property string scope: "monitor"
+  property string query: ""
+  property string appFilter: ""
+  property int activeWorkspaceId: 0
+  property int focusedBlock: 0
+  property string focusedMonitorName: ""
+  property int selectedIndex: -1
+  property bool quickLook: false
+  property bool showHelp: false
+  property string dragAddress: ""
+  property int dropTargetId: 0
+  property string toastText: ""
+  property string wallpaperUrl: ""
+
+  // ---- settings (own copy; Service reads the same file) -------------------
+  readonly property string settingsPath: Quickshell.env("HOME") + "/.config/omarchy/mission-control.json"
+  WatchedFile {
+    id: settingsFile
+    path: root.settingsPath
+    onTextChanged: settingsCache.values = Settings.parse(settingsFile.text)
+  }
+  QtObject {
+    id: settingsCache
+    property var values: Settings.cloneDefaults()
+  }
+  Component.onCompleted: settingsCache.values = Settings.parse(settingsFile.text)
+  // Fallback alias so inline bindings stay short.
+  function cfg() { return settingsCache.values }
+
+  // ---- theme / metrics ----------------------------------------------------
+  property color background: Color.menu.background
+  property color foreground: Color.menu.text
+  property color accent: Color.accent
+  property color selectedText: Color.menu.selectedText
+  property color cardFill: Color.menu.selectedBackground
+  property color borderColor: Color.menu.border
+  property color scrim: Color.menu.scrim
+  readonly property int radius: Style.cornerRadius
+  property string fontFamily: Style.font.family
+  property real shade: 0.72
+  readonly property int outerMargin: Style.space(30)
+  readonly property int gap: Style.space(12)
+
+  // ======================================================================
+  //  Surface
+  // ======================================================================
+  OverlayWindow {
+    id: panel
+    shown: root.opened
+    WlrLayershell.namespace: root.pluginId + ".overlay"
+    shownKeyboardFocus: root.trackingGesture ? WlrKeyboardFocus.None : WlrKeyboardFocus.Exclusive
+
+    readonly property real spaceBarHeight: Math.max(Style.space(84), Math.floor(panel.height * 0.20))
+    readonly property real searchHeight: Math.max(Style.space(40), Style.font.heading + Style.spacing.controlPaddingY * 2)
+
+    Rectangle {
+      anchors.fill: parent
+      color: Qt.rgba(0, 0, 0, root.mode === "desktop" ? 0.86 : root.shade)
+    }
+
+    MouseArea {
+      anchors.fill: parent
+      enabled: root.dragAddress === ""
+      onClicked: { if (root.mode !== "desktop" && !root.quickLook) root.dismiss() }
+    }
+
+    Item {
+      id: keyCatcher
+      anchors.fill: parent
+      focus: root.opened
+      Keys.priority: Keys.BeforeItem
+      Keys.onPressed: function (event) { root.handleKey(event) }
+    }
+
+    // ---------------- Desktop mode -----------------------------------------
+    Item {
+      anchors.fill: parent
+      anchors.margins: root.outerMargin
+      visible: root.mode === "desktop" && root.opened
+
+      Image {
+        anchors.centerIn: parent
+        width: Math.min(parent.width, parent.height * 16 / 9)
+        height: width * 9 / 16
+        fillMode: Image.PreserveAspectCrop
+        source: root.wallpaperUrl
+        sourceSize.width: Math.ceil(width * panel.devicePixelRatio)
+        smooth: true
+        onStatusChanged: if (status === Image.Error) root.wallpaperUrl = ""
+      }
+      BorderSurface {
+        anchors.centerIn: parent
+        width: desktopHint.implicitWidth + Style.space(36)
+        height: desktopHint.implicitHeight + Style.space(20)
+        radius: height / 2
+        color: root.background
+        borderSpec: Border.surfaceSpec("menu", "border", root.borderColor, Math.max(1, Style.space(1)))
+        Text {
+          id: desktopHint
+          anchors.centerIn: parent
+          textFormat: Text.PlainText
+          text: strings.t("toast.desktopHint")
+          color: root.foreground
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.body
+        }
+      }
+      MouseArea { anchors.fill: parent; onClicked: root.dismiss() }
+    }
+
+    // ---------------- Overview / app mode ----------------------------------
+    Item {
+      id: content
+      anchors.fill: parent
+      anchors.margins: root.outerMargin
+      visible: root.mode !== "desktop" && root.opened
+
+      // Search pill -----------------------------------------------------------
+      BorderSurface {
+        id: searchBox
+        anchors.top: parent.top
+        anchors.horizontalCenter: parent.horizontalCenter
+        width: Math.min(Style.space(560), parent.width)
+        height: panel.searchHeight
+        radius: height / 2
+        color: "transparent"
+        borderSpec: Border.surfaceSpec("menu", "border", root.borderColor, Math.max(1, Style.space(1)))
+        Text {
+          anchors.left: parent.left
+          anchors.leftMargin: Style.space(16)
+          anchors.verticalCenter: parent.verticalCenter
+          textFormat: Text.PlainText
+          text: root.query !== "" ? root.query : strings.t("search.placeholder")
+          color: root.foreground
+          opacity: root.query !== "" ? 1 : 0.5
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.heading
+        }
+        Text {
+          anchors.right: parent.right
+          anchors.rightMargin: Style.space(16)
+          anchors.verticalCenter: parent.verticalCenter
+          textFormat: Text.PlainText
+          text: root.visibleWindows.length + " / " + root.windows.length
+          color: root.foreground
+          opacity: 0.55
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.caption
+        }
+      }
+
+      // Spaces bar ------------------------------------------------------------
+      ListView {
+        id: spacesBar
+        orientation: ListView.Horizontal
+        model: root.entries
+        spacing: root.gap
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
+        interactive: contentWidth > width
+        anchors.top: searchBox.bottom
+        anchors.topMargin: root.gap
+        anchors.left: parent.left
+        anchors.right: parent.right
+        height: panel.spaceBarHeight
+
+        delegate: BorderSurface {
+          id: spaceCard
+          required property var modelData
+          required property int index
+          width: Math.round(height * 16 / 9)
+          height: spacesBar.height
+          radius: root.radius
+          readonly property bool isDropTarget: root.dragAddress !== "" && root.dropTargetId === modelData.id
+          readonly property bool isActive: modelData.active
+          color: isDropTarget
+            ? Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.18)
+            : root.background
+          borderSpec: Border.surfaceSpec("menu", "border",
+            isDropTarget ? root.accent : (isActive ? root.accent : root.borderColor),
+            Math.max(1, Style.space(isActive || isDropTarget ? 2 : 1)))
+
+          DropArea {
+            anchors.fill: parent
+            keys: ["omarchy-mc-window"]
+            onEntered: root.dropTargetId = spaceCard.modelData.id
+            onExited: if (root.dropTargetId === spaceCard.modelData.id) root.dropTargetId = 0
+            onDropped: function (drop) {
+              if (root.dragAddress !== "")
+                root.moveWindow(root.dragAddress, spaceCard.modelData.id, root.labelFor(root.dragAddress))
+              root.dragAddress = ""
+              root.dropTargetId = 0
+              drop.accept()
+            }
+          }
+
+          Item {
+            anchors.fill: parent
+            anchors.margins: Style.space(8)
+
+            Text {
+              id: slotLabel
+              anchors.top: parent.top
+              anchors.left: parent.left
+              textFormat: Text.PlainText
+              text: spaceCard.modelData.kind === "new"
+                ? strings.t("space.new")
+                : (spaceCard.modelData.kind === "guest" ? "↦ " + spaceCard.modelData.slot : String(spaceCard.modelData.slot))
+              color: spaceCard.isActive ? root.accent : root.foreground
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.bodySmall
+              font.bold: true
+            }
+
+            Text {
+              anchors.top: parent.top
+              anchors.right: parent.right
+              visible: spaceCard.modelData.count > 0
+              textFormat: Text.PlainText
+              text: String(spaceCard.modelData.count)
+              color: root.foreground
+              opacity: 0.6
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.bodySmall
+            }
+
+            // Mini window rectangles from real geometry.
+            Item {
+              id: miniArea
+              anchors.top: slotLabel.bottom
+              anchors.topMargin: Style.space(4)
+              anchors.left: parent.left
+              anchors.right: parent.right
+              anchors.bottom: parent.bottom
+              Repeater {
+                model: root.miniRects(spaceCard.modelData.id, miniArea.width, miniArea.height)
+                delegate: Rectangle {
+                  required property var modelData
+                  x: modelData.x; y: modelData.y
+                  width: modelData.width; height: modelData.height
+                  radius: Math.max(1, Style.space(2))
+                  color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.18)
+                  border.width: 1
+                  border.color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.35)
+                }
+              }
+            }
+
+            Text {
+              visible: spaceCard.modelData.kind === "new"
+              anchors.centerIn: parent
+              textFormat: Text.PlainText
+              text: "+"
+              color: root.accent
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.display
+            }
+          }
+
+          MouseArea {
+            anchors.fill: parent
+            onClicked: root.focusSpace(spaceCard.modelData)
+          }
+        }
+      }
+
+      // App chips (app mode) --------------------------------------------------
+      Row {
+        id: chips
+        visible: root.mode === "app" && root.appChipGroups.length > 0
+        anchors.top: spacesBar.bottom
+        anchors.topMargin: Style.space(6)
+        anchors.horizontalCenter: parent.horizontalCenter
+        spacing: Style.space(6)
+        Repeater {
+          model: root.appChipGroups
+          delegate: Rectangle {
+            required property var modelData
+            readonly property bool on: root.appFilter === modelData.appClass
+            width: chipText.implicitWidth + Style.space(18)
+            height: chipText.implicitHeight + Style.space(10)
+            radius: height / 2
+            color: on ? Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.25) : root.cardFill
+            border.width: 1
+            border.color: on ? root.accent : root.borderColor
+            Text {
+              id: chipText
+              anchors.centerIn: parent
+              textFormat: Text.PlainText
+              text: modelData.label + " " + modelData.count
+              color: root.foreground
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.bodySmall
+            }
+            MouseArea { anchors.fill: parent; onClicked: root.showApp(modelData.appClass) }
+          }
+        }
+      }
+
+      // Window grid -----------------------------------------------------------
+      Flickable {
+        id: gridFlick
+        anchors.top: (chips.visible ? chips.bottom : spacesBar.bottom)
+        anchors.topMargin: root.gap
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: footer.top
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
+        interactive: gridFlow.height > height
+        contentWidth: width
+        contentHeight: Math.max(height, gridFlow.implicitHeight + gridFlow.y * 2)
+
+        // Ideal tile size keeps a single/few windows from stretching to fill
+        // the screen; the flow is capped and centred like macOS app exposé.
+        readonly property real idealW: Style.space(320)
+        readonly property real idealH: Math.round(idealW * 10 / 16) + Style.space(28)
+        readonly property int n: root.visibleWindows.length
+        readonly property int cols: n <= 0 ? 1
+          : Math.max(1, Math.min(n, Math.floor((width + root.gap) / (idealW + root.gap)), 8))
+        readonly property int rows: Math.ceil(n / Math.max(1, cols))
+        readonly property real cellW: n <= 0 ? idealW
+          : Math.min((width - (cols - 1) * root.gap) / cols, idealW * 1.45)
+        readonly property real cellH: n <= 0 ? idealH
+          : Math.max(Style.space(96), Math.min((height - Math.max(0, rows - 1) * root.gap) / Math.max(1, rows),
+                idealH * 1.45))
+
+        Flow {
+          id: gridFlow
+          width: Math.min(gridFlick.width, gridFlick.cols * gridFlick.cellW + Math.max(0, gridFlick.cols - 1) * root.gap)
+          x: (gridFlick.width - width) / 2
+          y: Math.max(0, (gridFlick.height - height) / 2)
+          spacing: root.gap
+
+          Repeater {
+            model: root.visibleWindows
+
+            delegate: BorderSurface {
+              id: tile
+              required property var modelData
+              required property int index
+              readonly property bool selected: root.selectedIndex === index
+              readonly property bool captured: index < root.cfg().maxCapturedTiles
+              readonly property var wayland: root.toplevelMap[modelData.address] || null
+              readonly property bool live: root.quickLook
+                ? (root.addrAt(root.selectedIndex) === modelData.address)
+                : (root.cfg().liveSelectedTile && root.addrAt(root.selectedIndex) === modelData.address)
+              width: gridFlick.cellW
+              height: gridFlick.cellH
+              radius: root.radius
+              color: root.cardFill
+              borderSpec: Border.surfaceSpec("menu", "border",
+                selected ? root.accent : root.borderColor,
+                Math.max(1, Style.space(selected ? 3 : 1)))
+              scale: selected ? 1.02 : 1.0
+              Behavior on scale { NumberAnimation { duration: Style.duration(90); easing.type: Easing.OutCubic } }
+              clip: true
+
+              Rectangle {
+                anchors.fill: parent
+                anchors.margins: Style.space(4)
+                color: "black"
+                opacity: 0.35
+                radius: Math.max(0, root.radius - Style.space(2))
+                visible: !shot.hasContent || !tile.captured
+              }
+
+              // Opaque backing behind the capture so glassy windows don't punch holes.
+              Rectangle {
+                anchors.fill: shot
+                color: root.background
+                visible: shot.hasContent
+              }
+
+              ScreencopyView {
+                id: shot
+                anchors.fill: parent
+                anchors.margins: Style.space(4)
+                captureSource: (tile.captured && root.opened && tile.wayland) ? tile.wayland : null
+                live: tile.live && root.opened
+                constraintSize: Qt.size(Math.ceil(width * panel.devicePixelRatio),
+                                        Math.ceil(height * panel.devicePixelRatio))
+                paintCursor: false
+                visible: hasContent
+              }
+
+              IconImage {
+                anchors.centerIn: parent
+                visible: !shot.hasContent
+                implicitSize: Math.min(parent.width, parent.height) * 0.4
+                source: root.iconFor(modelData.appClass)
+              }
+
+              // Title bar.
+              Rectangle {
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                height: tileLabel.implicitHeight + Style.space(10)
+                color: Qt.rgba(0, 0, 0, 0.5)
+                Text {
+                  id: tileLabel
+                  anchors.left: parent.left
+                  anchors.right: badgeRow.left
+                  anchors.rightMargin: Style.space(6)
+                  anchors.verticalCenter: parent.verticalCenter
+                  anchors.leftMargin: Style.space(8)
+                  textFormat: Text.PlainText
+                  text: Model.clampText(modelData.title, 80)
+                  color: "white"
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
+                  elide: Text.ElideRight
+                }
+                Row {
+                  id: badgeRow
+                  anchors.right: parent.right
+                  anchors.rightMargin: Style.space(8)
+                  anchors.verticalCenter: parent.verticalCenter
+                  spacing: Style.space(4)
+                  Repeater {
+                    model: root.badges(modelData)
+                    Text {
+                      required property var modelData
+                      textFormat: Text.PlainText
+                      text: modelData
+                      color: root.accent
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.caption
+                    }
+                  }
+                }
+              }
+
+              Drag.active: tileDrag.active
+              Drag.keys: ["omarchy-mc-window"]
+              Drag.hotSpot.x: width / 2
+              Drag.hotSpot.y: height / 2
+
+              DragHandler {
+                id: tileDrag
+                target: null
+                onActiveChanged: {
+                  if (active) root.dragAddress = modelData.address
+                  else { tile.Drag.drop(); if (root.dragAddress === modelData.address) root.dragAddress = "" }
+                }
+              }
+
+              MouseArea {
+                anchors.fill: parent
+                acceptedButtons: Qt.LeftButton | Qt.MiddleButton
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onPressed: function (mouse) {
+                  if (mouse.button === Qt.MiddleButton && root.cfg().enableMiddleClickClose) {
+                    root.closeWindow(modelData.address, modelData.app); return
+                  }
+                  root.selectedIndex = index
+                }
+                onPositionChanged: if (containsMouse) root.selectedIndex = index
+                onClicked: function (mouse) {
+                  if (mouse.button === Qt.MiddleButton) return
+                  root.selectedIndex = index
+                  root.focusWindow(modelData.address)
+                }
+              }
+            }
+          }
+        }
+
+        Text {
+          anchors.centerIn: parent
+          visible: root.visibleWindows.length === 0
+          textFormat: Text.PlainText
+          text: root.query ? strings.t("grid.emptyQuery") : strings.t("grid.empty")
+          color: root.foreground
+          opacity: 0.85
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.title
+        }
+      }
+
+      Item {
+        id: footer
+        anchors.bottom: parent.bottom
+        anchors.left: parent.left
+        anchors.right: parent.right
+        height: Math.max(footerText.implicitHeight, footerRight.implicitHeight)
+        Text {
+          id: footerText
+          anchors.left: parent.left
+          anchors.verticalCenter: parent.verticalCenter
+          textFormat: Text.PlainText
+          text: root.showHelp ? strings.t("hints") : strings.t("hints")
+          color: root.foreground
+          opacity: 0.55
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.caption
+        }
+        Text {
+          id: footerRight
+          anchors.right: parent.right
+          anchors.verticalCenter: parent.verticalCenter
+          textFormat: Text.PlainText
+          text: root.mode === "app" ? strings.t("mode.app")
+            : (root.scope === "all" ? "All displays" : (root.focusedMonitorName || ""))
+          color: root.accent
+          opacity: 0.8
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.caption
+        }
+      }
+    }
+
+    // ---------------- Quick Look -------------------------------------------
+    Item {
+      anchors.fill: parent
+      anchors.margins: root.outerMargin
+      visible: root.quickLook && root.opened
+      BorderSurface {
+        anchors.centerIn: parent
+        width: Math.min(parent.width, parent.height * 16 / 9)
+        height: width * 9 / 16
+        radius: root.radius
+        color: root.background
+        borderSpec: Border.surfaceSpec("menu", "border", root.accent, Math.max(1, Style.space(2)))
+        Item {
+          id: qlHolder
+          anchors.fill: parent
+          anchors.margins: Style.space(10)
+          property var win: root.windowAt(root.selectedIndex)
+          property var wayland: root.toplevelMap[root.addrAt(root.selectedIndex)] || null
+        }
+        ScreencopyView {
+          anchors.fill: qlHolder
+          captureSource: qlHolder.wayland
+          live: root.cfg().liveQuickLook && root.opened
+          constraintSize: Qt.size(Math.ceil(width * panel.devicePixelRatio), Math.ceil(height * panel.devicePixelRatio))
+        }
+        Row {
+          anchors.bottom: parent.bottom
+          anchors.bottomMargin: Style.space(14)
+          anchors.horizontalCenter: parent.horizontalCenter
+          spacing: Style.space(12)
+          Repeater {
+            model: ["focus", "close", "minimize", "float", "fullscreen"]
+            delegate: Text {
+              required property var modelData
+              textFormat: Text.PlainText
+              text: root.actionLabel(modelData)
+              color: root.foreground
+              opacity: 0.8
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.bodySmall
+              MouseArea {
+                anchors.fill: parent
+                anchors.margins: -6
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.quickLookAction(modelData)
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // ---------------- Toast ------------------------------------------------
+    BorderSurface {
+      visible: root.toastText !== ""
+      anchors.horizontalCenter: parent.horizontalCenter
+      anchors.bottom: parent.bottom
+      anchors.bottomMargin: root.outerMargin
+      width: toastText.implicitWidth + Style.space(28)
+      height: toastText.implicitHeight + Style.space(16)
+      radius: height / 2
+      color: root.background
+      borderSpec: Border.surfaceSpec("menu", "border", root.borderColor, 1)
+      opacity: visible ? 1 : 0
+      Behavior on opacity { NumberAnimation { duration: Style.duration(140); easing.type: Easing.OutCubic } }
+      Text {
+        id: toastText
+        anchors.centerIn: parent
+        textFormat: Text.PlainText
+        text: root.toastText
+        color: root.foreground
+        font.family: root.fontFamily
+        font.pixelSize: Style.font.bodySmall
+      }
+    }
+  }
+
+  // ======================================================================
+  //  Data
+  // ======================================================================
+  Process {
+    id: clientsProc
+    command: ["hyprctl", "clients", "-j"]
+    stdout: StdioCollector {
+      onStreamFinished: {
+        var data = []
+        try { data = JSON.parse(text) } catch (e) { data = [] }
+        root.rawClients = Array.isArray(data) ? data : []
+        root.rebuild()
+      }
+    }
+  }
+
+  Process {
+    id: wallpaperProc
+    command: ["readlink", "-f", Quickshell.env("HOME") + "/.local/state/omarchy/current/background"]
+    stdout: StdioCollector {
+      onStreamFinished: {
+        var p = String(text || "").trim()
+        root.wallpaperUrl = (p.charAt(0) === "/") ? "file://" + p : ""
+      }
+    }
+  }
+
+  Timer {
+    id: refreshTimer
+    onTriggered: { root.refreshSources(); clientsProc.running = true }
+  }
+  Timer { id: toastTimer; interval: 1800; onTriggered: root.toastText = "" }
+
+  Connections {
+    target: Hyprland
+    function onRawEvent(event) {
+      if (!root.opened || root.trackingGesture || !event) return
+      var name = String(event.name || "")
+      if (Date.now() < root.ignoreWorkspaceUntil && (name === "workspace" || name === "workspacev2")) return
+      if (name === "openwindow" || name === "closewindow" || name === "movewindow"
+          || name === "movewindowv2" || name === "workspace" || name === "workspacev2"
+          || name === "activewindow" || name === "activewindowv2" || name === "focuswindow"
+          || name === "fullscreen" || name === "changefloatingmode")
+        root.queueRefresh()
+    }
+  }
+
+  Connections {
+    target: Quickshell
+    function onScreensChanged() {
+      if (!root.opened) return
+      root.refreshSources()
+      root.rebuild()
+    }
+  }
+
+  // ======================================================================
+  //  Model helpers
+  // ======================================================================
+  function rebuild() {
+    var mon = Hyprland.focusedMonitor
+    root.focusedMonitorName = mon && mon.name ? String(mon.name) : ""
+    var aw = (mon && mon.activeWorkspace) ? mon.activeWorkspace : (Hyprland.focusedWorkspace || null)
+    if (aw && Model.isValidWorkspaceId(aw.id)) root.activeWorkspaceId = Number(aw.id)
+    else if (root.activeWorkspaceId <= 0) root.activeWorkspaceId = 1
+    var fb = Model.blockOf(root.activeWorkspaceId)
+    root.focusedBlock = fb < 0 ? 0 : fb
+
+    var map = ({})
+    var tls = Hyprland.toplevels ? Hyprland.toplevels.values : []
+    for (var i = 0; i < tls.length; i++) {
+      var t = tls[i]
+      if (!t) continue
+      var a = Model.ensure0x(t.address)
+      if (a !== "") map[a] = t.wayland ? t.wayland : t
+    }
+    root.toplevelMap = map
+
+    var wss = Hyprland.workspaces ? Hyprland.workspaces.values : []
+    var wsList = []
+    for (var w = 0; w < wss.length; w++)
+      if (wss[w]) wsList.push({ id: wss[w].id, name: String(wss[w].name || wss[w].id) })
+
+    var vals = root.cfg()
+    root.windows = Model.normalizeClients(root.rawClients, {
+      includeSpecial: true,
+      showMinimized: vals.showMinimizedWindows
+    })
+
+    root.entries = Model.workspaceEntries(wsList, root.scopeWindows(root.windows), root.focusedBlock, root.activeWorkspaceId)
+    root.rebuildVisible()
+  }
+
+  function scopeWindows(all) {
+    if (root.scope === "all") return all
+    var monIdx = root.monitorIndexByName(root.focusedMonitorName)
+    if (monIdx < 0) return all
+    return all.filter(function (w) { return w.monitor === monIdx })
+  }
+
+  function monitorIndexByName(name) {
+    if (!name) return -1
+    var mons = Hyprland.monitors ? Hyprland.monitors.values : []
+    for (var i = 0; i < mons.length; i++)
+      if (mons[i] && String(mons[i].name) === name) return Number(mons[i].id)
+    return -1
+  }
+
+  function rebuildVisible() {
+    var base
+    if (root.mode === "app") {
+      var cls = (root.appFilter && root.appFilter !== "active") ? root.appFilter : root.resolveActiveClass()
+      base = cls ? Model.windowsForApp(root.windows, cls) : root.scopeWindows(root.windows)
+    } else {
+      base = root.scopeWindows(root.windows)
+      if (root.activeWorkspaceId > 0) base = root.sortCurrentFirst(base, root.activeWorkspaceId)
+    }
+    var before = root.addrAt(root.selectedIndex)
+    var filtered = Model.filterWindows(base, root.query)
+    root.visibleWindows = filtered
+    root.appChipGroups = Model.appGroups(root.scopeWindows(root.windows))
+    var addrs = filtered.map(function (w) { return w.address })
+    if (filtered.length === 0) root.selectedIndex = -1
+    else root.selectedIndex = Model.selectionAfterChange(addrs, before, Math.max(0, root.selectedIndex))
+  }
+
+  function sortCurrentFirst(list, currentId) {
+    var first = [], rest = []
+    for (var i = 0; i < list.length; i++) {
+      if (Number(list[i].workspaceId) === Number(currentId)) first.push(list[i])
+      else rest.push(list[i])
+    }
+    return first.concat(rest)
+  }
+
+  function addrAt(index) {
+    if (index < 0 || index >= root.visibleWindows.length) return ""
+    return String(root.visibleWindows[index].address)
+  }
+  function windowAt(index) {
+    if (index < 0 || index >= root.visibleWindows.length) return null
+    return root.visibleWindows[index]
+  }
+  function selectAddress(address) {
+    var a = Model.ensure0x(address)
+    for (var i = 0; i < root.visibleWindows.length; i++)
+      if (root.visibleWindows[i].address === a) { root.selectedIndex = i; return }
+  }
+
+  function miniRects(workspaceId, w, h) {
+    if (w <= 0 || h <= 0) return []
+    var wins = root.windows.filter(function (x) { return Number(x.workspaceId) === Number(workspaceId) })
+    return Model.miniWindowRects(wins, w, h, 8)
+  }
+
+  function badges(w) {
+    var out = []
+    if (!w) return out
+    if (w.minimized) out.push(strings.t("badge.minimized"))
+    if (w.fullscreen) out.push(strings.t("badge.fullscreen"))
+    if (w.floating && !w.fullscreen) out.push(strings.t("badge.floating"))
+    if (w.special && !w.minimized) out.push(strings.t("badge.special"))
+    return out
+  }
+
+  function iconFor(appClass) {
+    if (!appClass) return ""
+    var entry = DesktopEntries.heuristicLookup ? DesktopEntries.heuristicLookup(String(appClass)) : null
+    var name = entry && entry.icon ? entry.icon : String(appClass).toLowerCase()
+    return Quickshell.iconPath(name, true)
+  }
+
+  function resolveActiveClass() {
+    var active = root.activeAddress()
+    for (var i = 0; i < root.windows.length; i++)
+      if (root.windows[i].address === active) return root.windows[i].appClass || root.windows[i].app
+    return ""
+  }
+  function activeAddress() {
+    var at = Hyprland.activeToplevel
+    // Hyprland.activeToplevel is a Hyprland toplevel: .address is on it directly.
+    if (at && at.address) return Model.ensure0x(at.address)
+    return ""
+  }
+
+  // ======================================================================
+  //  Actions
+  // ======================================================================
+  function open(payloadJson) {
+    var payload = Model.parsePayload(payloadJson)
+    root.mode = payload.mode
+    root.scope = payload.scope
+    root.query = payload.query
+    root.appFilter = payload.app
+    root.quickLook = false
+    root.showHelp = false
+    root.dragAddress = ""
+    root.dropTargetId = 0
+    root.selectedIndex = -1
+    root.pendingMoves = []
+    root.opened = true
+    root.refreshSources()
+    if (payload.workspace > 0) root.activeWorkspaceId = payload.workspace
+    if (root.mode === "desktop") { root.resolveWallpaper(); return }
+    clientsProc.running = true
+    if (payload.select !== "") root.pendingSelect = payload.select
+    Qt.callLater(function () {
+      if (!root.opened) return
+      if (root.appFilter === "active") {
+        var cls = root.resolveActiveClass()
+        if (cls) root.appFilter = cls
+        else { root.appFilter = ""; root.mode = "overview"; root.toast(strings.t("toast.noActive")) }
+        root.rebuildVisible()
+      }
+      if (root.pendingSelect) { root.selectAddress(root.pendingSelect); root.pendingSelect = "" }
+      if (root.selectedIndex < 0 && root.visibleWindows.length > 0) root.selectedIndex = 0
+      keyCatcher.forceActiveFocus()
+    })
+  }
+
+  function close() {
+    root.opened = false
+    root.quickLook = false
+    root.trackingGesture = false
+    root.selectedIndex = -1
+    root.dragAddress = ""
+    root.query = ""
+    root.appFilter = ""
+    root.mode = "overview"
+    root.toplevelMap = ({})
+  }
+
+  function dismiss() {
+    if (root.shell && typeof root.shell.hide === "function") root.shell.hide(root.pluginId)
+    else root.close()
+  }
+
+  function refreshSources() {
+    Hyprland.refreshToplevels()
+    Hyprland.refreshWorkspaces()
+    Hyprland.refreshMonitors()
+  }
+
+  function queueRefresh(delay) {
+    refreshTimer.interval = delay || 90
+    refreshTimer.restart()
+  }
+
+  function resolveWallpaper() { wallpaperProc.running = true }
+
+  function doDispatch(expr) { if (expr && expr !== "") Hyprland.dispatch(expr) }
+  function doDispatchList(list) { var a = list || []; for (var i = 0; i < a.length; i++) doDispatch(a[i]) }
+
+  function focusWindow(address) { doDispatch(Dispatch.focusWindow(address)); dismiss() }
+  function closeWindow(address, label) {
+    doDispatch(Dispatch.closeWindow(address))
+    if (label) root.toast(strings.t("toast.closed").replace("%1", label))
+    root.queueRefresh()
+  }
+  function minimizeWindow(address, workspaceId, label) {
+    doDispatchList(Dispatch.minimizeWindow(address, workspaceId))
+    if (label) root.toast(strings.t("toast.minimized").replace("%1", label))
+    root.queueRefresh()
+  }
+  function toggleFloat(address) { doDispatch(Dispatch.toggleFloat(address)); root.queueRefresh() }
+  function toggleFullscreen(address) { doDispatch(Dispatch.toggleFullscreen(address)); root.queueRefresh() }
+
+  function moveWindow(address, workspaceId, label) {
+    var expr = Dispatch.moveWindowToWorkspace(address, workspaceId, false)
+    if (expr === "") return
+    doDispatch(expr)
+    root.pendingMoves.push({ address: Model.ensure0x(address), to: Number(workspaceId), ts: Date.now() })
+    if (label) root.toast(strings.t("toast.moved").replace("%1", label).replace("%2", Model.slotOf(workspaceId)))
+    root.ignoreWorkspaceUntil = Date.now() + 500
+    root.queueRefresh(460)
+  }
+
+  function focusSpace(entry) {
+    if (!entry) return
+    var expr = (entry.kind === "guest")
+      ? Dispatch.focusWorkspaceId(entry.id)
+      : Dispatch.focusOmarchySlot(entry.slot, root.focusedMonitorName)
+    if (expr === "") expr = Dispatch.focusWorkspaceId(entry.id)
+    doDispatch(expr)
+    dismiss()
+  }
+
+  function showApp(appClass) {
+    root.appFilter = appClass
+    root.mode = "app"
+    root.selectedIndex = 0
+    root.rebuildVisible()
+  }
+
+  function actionLabel(kind) {
+    if (kind === "focus") return strings.t("action.focus")
+    if (kind === "close") return strings.t("action.close")
+    if (kind === "minimize") return strings.t("action.minimize")
+    if (kind === "float") return strings.t("action.float")
+    if (kind === "fullscreen") return strings.t("action.fullscreen")
+    return kind
+  }
+  function quickLookAction(kind) {
+    var w = root.windowAt(root.selectedIndex)
+    if (!w) return
+    if (kind === "focus") root.focusWindow(w.address)
+    else if (kind === "close") { root.closeWindow(w.address, w.app); root.quickLook = false }
+    else if (kind === "minimize") { root.minimizeWindow(w.address, w.workspaceId, w.app); root.quickLook = false }
+    else if (kind === "float") root.toggleFloat(w.address)
+    else if (kind === "fullscreen") root.toggleFullscreen(w.address)
+  }
+
+  function toast(text) { root.toastText = String(text || ""); toastTimer.restart() }
+
+  // ======================================================================
+  //  Keyboard
+  // ======================================================================
+  property string pendingSelect: ""
+
+  function handleKey(event) {
+    var count = root.visibleWindows.length
+    if (event.key === Qt.Key_Escape) {
+      if (root.quickLook) root.quickLook = false
+      else if (root.showHelp) root.showHelp = false
+      else if (root.query) { root.query = ""; root.rebuildVisible() }
+      else root.dismiss()
+      event.accepted = true; return
+    }
+    if (root.mode === "desktop") {
+      if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
+        root.mode = "overview"; root.rebuildVisible()
+      }
+      event.accepted = true; return
+    }
+    if (event.text >= "1" && event.text <= "9") { root.activateSlot(Number(event.text)); event.accepted = true; return }
+    if (event.text === "0") { root.activateSlot(10); event.accepted = true; return }
+
+    var rk = Commons.Util.readingKey ? Commons.Util.readingKey(event) : event.key
+    if (rk === Qt.Key_Left || event.key === Qt.Key_H) { root.moveSelected("left"); event.accepted = true; return }
+    if (rk === Qt.Key_Right || event.key === Qt.Key_L) { root.moveSelected("right"); event.accepted = true; return }
+    if (rk === Qt.Key_Up || event.key === Qt.Key_K) { root.moveSelected("up"); event.accepted = true; return }
+    if (rk === Qt.Key_Down || event.key === Qt.Key_J) { root.moveSelected("down"); event.accepted = true; return }
+    if (event.key === Qt.Key_Tab) { root.cycleSelected(event.modifiers & Qt.ShiftModifier ? -1 : 1); event.accepted = true; return }
+    if (event.key === Qt.Key_Backtab) { root.cycleSelected(-1); event.accepted = true; return }
+    if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+      var w = root.windowAt(root.selectedIndex) || (count > 0 ? root.visibleWindows[0] : null)
+      if (w) root.focusWindow(w.address)
+      event.accepted = true; return
+    }
+    if (event.key === Qt.Key_Space) {
+      if (count > 0) { if (root.selectedIndex < 0) root.selectedIndex = 0; root.quickLook = !root.quickLook }
+      event.accepted = true; return
+    }
+    if (event.key === Qt.Key_X) { var wx = root.windowAt(root.selectedIndex); if (wx) root.closeWindow(wx.address, wx.app); event.accepted = true; return }
+    if (event.key === Qt.Key_M) { var wm = root.windowAt(root.selectedIndex); if (wm) root.minimizeWindow(wm.address, wm.workspaceId, wm.app); event.accepted = true; return }
+    if (event.key === Qt.Key_F) { var wf = root.windowAt(root.selectedIndex); if (wf) root.toggleFloat(wf.address); event.accepted = true; return }
+    if (event.key === Qt.Key_D) { root.mode = "desktop"; root.quickLook = false; root.resolveWallpaper(); event.accepted = true; return }
+    if (event.key === Qt.Key_A) { var wa = root.windowAt(root.selectedIndex); if (wa) root.showApp(wa.appClass || wa.app); event.accepted = true; return }
+    if (event.key === Qt.Key_G) { root.scope = root.scope === "monitor" ? "all" : "monitor"; root.rebuild(); event.accepted = true; return }
+    if (event.key === Qt.Key_Question) { root.showHelp = !root.showHelp; event.accepted = true; return }
+
+    if (!event.modifiers && event.text && event.text.length === 1) {
+      var code = event.text.charCodeAt(0)
+      if (code >= 32 && code !== 127) { root.query = root.query + event.text; root.rebuildVisible(); event.accepted = true; return }
+    }
+    if (event.key === Qt.Key_Backspace && root.query.length > 0) {
+      root.query = root.query.slice(0, -1); root.rebuildVisible(); event.accepted = true; return
+    }
+  }
+
+  function moveSelected(direction) {
+    if (root.visibleWindows.length === 0) return
+    var cols = (gridFlick && gridFlick.cols > 0) ? gridFlick.cols : 1
+    if (root.selectedIndex < 0) root.selectedIndex = 0
+    else root.selectedIndex = Model.moveSelection(root.selectedIndex, direction, root.visibleWindows.length, cols)
+  }
+  function cycleSelected(delta) {
+    if (root.visibleWindows.length === 0) return
+    root.selectedIndex = Model.cycleSelection(root.selectedIndex, delta, root.visibleWindows.length)
+  }
+  function activateSlot(slot) {
+    for (var i = 0; i < root.entries.length; i++) {
+      var e = root.entries[i]
+      if ((e.kind === "own" || e.kind === "new") && e.slot === slot) { root.focusSpace(e); return }
+    }
+    var id = Model.workspaceIdForBlockSlot(root.focusedBlock, slot)
+    if (id > 0) root.focusSpace({ id: id, slot: slot, kind: "own" })
+  }
+  function labelFor(address) {
+    var a = Model.ensure0x(address)
+    for (var i = 0; i < root.windows.length; i++)
+      if (root.windows[i].address === a) return root.windows[i].app || root.windows[i].title
+    return ""
+  }
+}

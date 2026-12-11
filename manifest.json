@@ -1,0 +1,17 @@
+{
+  "$schema": "https://raw.githubusercontent.com/omarchy/omarchy/main/schemas/plugin.json",
+  "schemaVersion": 1,
+  "id": "io.github.hornos.mission-control",
+  "name": "Mission Control",
+  "version": "0.1.0",
+  "author": "hornos",
+  "license": "MIT",
+  "repository": "https://github.com/hornos/omarchy-mission-control",
+  "description": "Mission Control for Omarchy: Spaces, window overview, app expose, show desktop, Quick Look, and window actions.",
+  "kinds": ["overlay", "service"],
+  "keepLoaded": true,
+  "entryPoints": {
+    "overlay": "Overview.qml",
+    "service": "Service.qml"
+  }
+}

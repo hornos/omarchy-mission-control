@@ -1,0 +1,39 @@
+{
+  "name": "Mission Control",
+  "description": "Mission Control for Omarchy: Spaces, window overview, app expose, show desktop, Quick Look, and window actions.",
+
+  "search.placeholder": "Type to search windows",
+  "grid.empty": "No windows",
+  "grid.emptyQuery": "No matching windows",
+  "grid.more": "+%1 more",
+  "space.new": "New space",
+  "space.windows": { "one": "%1 window", "other": "%1 windows" },
+
+  "mode.overview": "All windows",
+  "mode.app": "App windows",
+  "mode.desktop": "Show Desktop",
+
+  "action.focus": "Focus",
+  "action.close": "Close",
+  "action.minimize": "Minimize",
+  "action.float": "Toggle floating",
+  "action.fullscreen": "Toggle fullscreen",
+  "action.quicklook": "Quick Look",
+  "action.moveToSpace": "Move to space %1",
+
+  "toast.moved": "Moved %1 to space %2",
+  "toast.minimized": "Minimized %1",
+  "toast.closed": "Closed %1",
+  "toast.noActive": "No active window",
+  "toast.desktopHint": "Desktop — click or press Esc to return",
+
+  "badge.minimized": "Minimized",
+  "badge.fullscreen": "Fullscreen",
+  "badge.floating": "Floating",
+  "badge.special": "Special",
+
+  "hints": "Click to focus · drag to a space · Esc closes",
+  "quicklook.title": "Quick Look",
+  "quicklook.workspace": "Space %1",
+  "quicklook.monitor": "Monitor %1"
+}

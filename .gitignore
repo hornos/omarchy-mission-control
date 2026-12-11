@@ -1,0 +1,11 @@
+# Quickshell / Qt build + editor cruft
+*.qmlc
+*.qrc
+.qmake.stash
+build/
+.cache/
+*.orig
+*.rej
+
+# OS
+.DS_Store
