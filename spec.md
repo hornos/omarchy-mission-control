@@ -2,7 +2,7 @@
 
 **Status:** Draft (implementation-ready planning spec)  
 **Date:** 2026-12-11  
-**Target workspace:** `/home/sysop/omarchy-mission-control`  
+**Target workspace:** `~/omarchy-mission-control`  
 **Plugin id (planned):** `io.github.hornos.mission-control`  
 **License (planned):** MIT
 
