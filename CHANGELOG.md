@@ -4,6 +4,29 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.2]
+
+Instant open performance pass and zero-subprocess keybinds.
+
+### Improved
+
+- **Eliminated ~1.5 s open stall** — `DesktopMode` wallpaper `Image` now binds
+  `source` only while in desktop mode with `asynchronous: true` (drops
+  `root.opened = true` from 776 ms to 3 ms on 6K wallpapers).
+- **Shared Space-card wallpaper cache** — fixed `320×180` `sourceSize` +
+  `cache: true` + `asynchronous: true` so the wallpaper decodes once across all
+  Space cards.
+- **Quarter-res frosted glass** — `desktopShot` captures at `width/4 × height/4`
+  with `blurMax: 24` (1/16th GPU bandwidth, identical visual blur).
+- **Cached app icon lookups** — `_iconCache` avoids repeated `DesktopEntries`
+  disk lookups on every rebuild.
+- **Instant frame-1 tiles** — `syncToplevelMap()` populates capture sources
+  synchronously before mapping while `clientsProc` reconciles in the background.
+- **Zero-subprocess keybinds** — added `toggle-app` custom-event verb in
+  `Service.qml` and switched recommended `F3`/`Ctrl+↑`/`Ctrl+↓` binds to
+  `hl.dsp.event(...)` (~10 ms dispatch).
+- **Fixed `Service.qml` startup warning** on `hotCornerDwellMs` (`dwellMs`).
+
 ## [0.1.1]
 
 macOS Mission Control polish, GPU/capture leak fixes, and keyboard/search refinements.
