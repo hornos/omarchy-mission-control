@@ -68,6 +68,11 @@ Item {
   property int selectedIndex: -1
   property bool quickLook: false
   property bool showHelp: false
+  property bool searchActive: false
+  property bool pendingAppActive: false
+  // Delayed live-capture address so sweeping the pointer across tiles does not
+  // spin up Screencopy streams on every hover pixel (important on weak GPUs).
+  property string liveAddress: ""
   // A space picked in the Spaces bar: the grid previews that space's windows
   // instead of switching. 0 = none (show the whole overview).
   property int selectedSpaceId: 0
@@ -76,6 +81,28 @@ Item {
   property point dragPoint: Qt.point(-1, -1)
   property string toastText: ""
   property string wallpaperUrl: ""
+
+  onSelectedIndexChanged: {
+    if (!root.opened || !root.cfg().liveSelectedTile) {
+      liveDwellTimer.stop()
+      root.liveAddress = ""
+      return
+    }
+    var addr = root.addrAt(root.selectedIndex)
+    if (addr === root.liveAddress) return
+    root.liveAddress = ""
+    if (addr !== "") liveDwellTimer.restart()
+    else liveDwellTimer.stop()
+  }
+
+  Timer {
+    id: liveDwellTimer
+    interval: 180
+    onTriggered: {
+      if (root.opened && root.cfg().liveSelectedTile)
+        root.liveAddress = root.addrAt(root.selectedIndex)
+    }
+  }
 
   // Frosted-glass backdrop: a one-shot still of the desktop, grabbed while the
   // overlay content is still at opacity 0 (OverlayWindow reveals lazily), then
@@ -103,7 +130,7 @@ Item {
   // when the service refreshes it.
   function modeFor(id) {
     var map = (service && service.modeById) ? service.modeById : ({})
-    var m = map[String(id)]
+    var m = map[String(id)] || map["default"]
     return (m === "scrolling" || m === "floating" || m === "dwindle") ? m : "dwindle"
   }
   function modeGlyph(mode) {
@@ -180,7 +207,11 @@ Item {
     MouseArea {
       anchors.fill: parent
       enabled: root.dragAddress === ""
-      onClicked: { if (root.mode !== "desktop" && !root.quickLook) root.dismiss() }
+      onClicked: {
+        if (root.quickLook) { root.quickLook = false; return }
+        if (root.showHelp) { root.showHelp = false; return }
+        if (root.mode !== "desktop") root.dismiss()
+      }
     }
 
     Item {
@@ -194,25 +225,25 @@ Item {
     // ---------------- Desktop mode -----------------------------------------
     Item {
       anchors.fill: parent
-      anchors.margins: root.outerMargin
       visible: root.mode === "desktop" && root.opened
 
       Image {
-        anchors.centerIn: parent
-        width: Math.min(parent.width, parent.height * 16 / 9)
-        height: width * 9 / 16
+        anchors.fill: parent
         fillMode: Image.PreserveAspectCrop
         source: root.wallpaperUrl
         sourceSize.width: Math.ceil(width * panel.devicePixelRatio)
+        sourceSize.height: Math.ceil(height * panel.devicePixelRatio)
         smooth: true
         onStatusChanged: if (status === Image.Error) root.wallpaperUrl = ""
       }
       BorderSurface {
-        anchors.centerIn: parent
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: root.outerMargin * 1.5
         width: desktopHint.implicitWidth + Style.space(36)
         height: desktopHint.implicitHeight + Style.space(20)
         radius: height / 2
-        color: root.background
+        color: Qt.rgba(root.background.r, root.background.g, root.background.b, 0.88)
         borderSpec: Border.surfaceSpec("menu", "border", root.borderColor, Math.max(1, Style.space(1)))
         Text {
           id: desktopHint
@@ -233,6 +264,10 @@ Item {
       anchors.fill: parent
       anchors.margins: root.outerMargin
       visible: root.mode !== "desktop" && root.opened
+      opacity: root.opened ? 1 : 0
+      scale: root.opened ? 1.0 : 0.97
+      Behavior on opacity { NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
+      Behavior on scale { NumberAnimation { duration: Style.duration(180); easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut } }
 
       // Search pill -----------------------------------------------------------
       BorderSurface {
@@ -242,22 +277,32 @@ Item {
         width: Math.min(Style.space(560), parent.width)
         height: panel.searchHeight
         radius: height / 2
-        color: "transparent"
-        borderSpec: Border.surfaceSpec("menu", "border", root.borderColor, Math.max(1, Style.space(1)))
+        color: (root.searchActive || root.query !== "")
+          ? Qt.rgba(root.background.r, root.background.g, root.background.b, 0.55)
+          : Qt.rgba(root.background.r, root.background.g, root.background.b, 0.25)
+        borderSpec: Border.surfaceSpec("menu", "border",
+          (root.searchActive || root.query !== "") ? root.accent : root.borderColor,
+          Math.max(1, Style.space((root.searchActive || root.query !== "") ? 2 : 1)))
         Text {
           anchors.left: parent.left
           anchors.leftMargin: Style.space(16)
+          anchors.right: searchCount.left
+          anchors.rightMargin: Style.space(8)
           anchors.verticalCenter: parent.verticalCenter
           textFormat: Text.PlainText
-          text: root.query !== "" ? root.query : strings.t("search.placeholder")
+          text: root.query !== ""
+            ? (root.searchActive ? root.query + "▏" : root.query)
+            : (root.searchActive ? strings.t("search.activePlaceholder") : strings.t("search.placeholder"))
           color: root.foreground
-          opacity: root.query !== "" ? 1 : 0.5
+          opacity: root.query !== "" ? 1 : (root.searchActive ? 0.72 : 0.52)
           font.family: root.fontFamily
           font.pixelSize: Style.font.heading
+          elide: Text.ElideLeft
         }
         Text {
-          anchors.right: parent.right
-          anchors.rightMargin: Style.space(16)
+          id: searchCount
+          anchors.right: clearSearchBtn.visible ? clearSearchBtn.left : parent.right
+          anchors.rightMargin: clearSearchBtn.visible ? Style.space(8) : Style.space(16)
           anchors.verticalCenter: parent.verticalCenter
           textFormat: Text.PlainText
           text: root.visibleWindows.length + " / " + root.windows.length
@@ -265,6 +310,38 @@ Item {
           opacity: 0.55
           font.family: root.fontFamily
           font.pixelSize: Style.font.caption
+        }
+        Text {
+          id: clearSearchBtn
+          visible: root.query !== ""
+          anchors.right: parent.right
+          anchors.rightMargin: Style.space(14)
+          anchors.verticalCenter: parent.verticalCenter
+          textFormat: Text.PlainText
+          text: "✕"
+          color: root.foreground
+          opacity: 0.75
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.bodySmall
+          MouseArea {
+            anchors.fill: parent
+            anchors.margins: -6
+            cursorShape: Qt.PointingHandCursor
+            onClicked: {
+              root.query = ""
+              root.searchActive = false
+              root.rebuildVisible()
+            }
+          }
+        }
+        MouseArea {
+          anchors.fill: parent
+          anchors.rightMargin: clearSearchBtn.visible ? Style.space(34) : 0
+          cursorShape: Qt.IBeamCursor
+          onClicked: {
+            root.searchActive = true
+            keyCatcher.forceActiveFocus()
+          }
         }
       }
 
@@ -328,18 +405,44 @@ Item {
           width: spacesBar.cardWidth
           height: spacesBar.height
           radius: root.radius
+          clip: true
           readonly property bool isDropTarget: root.dragAddress !== "" && root.dropTargetId === modelData.id
           readonly property bool isActive: modelData.active
           readonly property bool isPicked: root.selectedSpaceId === modelData.id && modelData.id > 0
           color: isDropTarget
-            ? Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.18)
-            : (isPicked ? Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.14) : root.background)
+            ? Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.24)
+            : (isPicked ? Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.16) : root.background)
           borderSpec: Border.surfaceSpec("menu", "border",
             (isDropTarget || isPicked) ? root.accent : (isActive ? root.accent : root.borderColor),
             Math.max(1, Style.space((isActive || isPicked || isDropTarget) ? 3 : 1)))
 
+          // Subtle desktop wallpaper inside each Space card (macOS Mission Control
+          // miniature desktop look), decoded at card size to stay cheap on weak GPUs.
+          Image {
+            anchors.fill: parent
+            anchors.margins: Style.space(2)
+            visible: root.wallpaperUrl !== "" && spaceCard.modelData.kind !== "new"
+            source: root.wallpaperUrl
+            fillMode: Image.PreserveAspectCrop
+            sourceSize.width: Math.max(1, Math.ceil(spaceCard.width * panel.devicePixelRatio))
+            sourceSize.height: Math.max(1, Math.ceil(spaceCard.height * panel.devicePixelRatio))
+            opacity: spaceCard.isDropTarget ? 0.52 : (spaceCard.isActive || spaceCard.isPicked ? 0.42 : 0.26)
+            smooth: true
+            asynchronous: true
+          }
+
+          // Top header readability scrim over the wallpaper.
+          Rectangle {
+            anchors.top: parent.top
+            anchors.left: parent.left
+            anchors.right: parent.right
+            height: Style.space(28)
+            visible: root.wallpaperUrl !== "" && spaceCard.modelData.kind !== "new"
+            color: Qt.rgba(0, 0, 0, 0.35)
+          }
+
           // Drop targeting is done manually from the tile DragHandler (see
-          // updateDropTarget()): QQuick DropArea did not receive drop events for
+          // resolveDropTargetAt()): QQuick DropArea did not receive drop events for
           // the drag started by a DragHandler inside this layer overlay, so we
           // hit-test the drag position against the space cards instead.
 
@@ -533,9 +636,8 @@ Item {
               readonly property bool selected: root.selectedIndex === index
               readonly property bool captured: index < root.cfg().maxCapturedTiles
               readonly property var wayland: root.toplevelMap[modelData.address] || null
-              readonly property bool live: root.quickLook
-                ? (root.addrAt(root.selectedIndex) === modelData.address)
-                : (root.cfg().liveSelectedTile && root.addrAt(root.selectedIndex) === modelData.address)
+              readonly property bool live: !root.quickLook && root.cfg().liveSelectedTile
+                && root.liveAddress !== "" && root.liveAddress === modelData.address
               width: gridFlick.cellW
               height: gridFlick.cellH
               radius: root.radius
@@ -543,7 +645,9 @@ Item {
               borderSpec: Border.surfaceSpec("menu", "border",
                 selected ? root.accent : root.borderColor,
                 Math.max(1, Style.space(selected ? 3 : 1)))
-              scale: selected ? 1.02 : 1.0
+              opacity: tileDrag.active ? 0.35 : 1.0
+              scale: tileDrag.active ? 0.97 : (selected ? 1.02 : 1.0)
+              Behavior on opacity { NumberAnimation { duration: Style.duration(100); easing.type: Easing.OutCubic } }
               Behavior on scale { NumberAnimation { duration: Style.duration(90); easing.type: Easing.OutCubic } }
               clip: true
 
@@ -613,19 +717,28 @@ Item {
                 anchors.bottom: parent.bottom
                 height: tileLabel.implicitHeight + Style.space(10)
                 color: Qt.rgba(0, 0, 0, 0.5)
-                // Title + always-visible "(space)" tag, kept clear of the badges.
+                // App icon + Title + always-visible "(space)" tag, kept clear of the badges.
                 Row {
                   id: titleGroup
                   anchors.left: parent.left
                   anchors.leftMargin: Style.space(8)
                   anchors.right: badgeRow.left
-                  anchors.rightMargin: Style.space(6)
+                  anchors.rightMargin: Style.space(10)
                   anchors.verticalCenter: parent.verticalCenter
-                  spacing: Style.space(4)
+                  spacing: Style.space(5)
 
+                  IconImage {
+                    id: tileIcon
+                    anchors.verticalCenter: parent.verticalCenter
+                    implicitSize: Style.font.body
+                    source: root.iconFor(modelData.appClass)
+                    visible: String(source || "") !== ""
+                  }
                   Text {
                     id: tileLabel
-                    width: Math.min(implicitWidth, parent.width - spaceTag.width - parent.spacing)
+                    readonly property real iconW: tileIcon.visible ? (tileIcon.implicitSize + parent.spacing) : 0
+                    width: Math.max(0, Math.min(implicitWidth, parent.width - iconW - spaceTag.width - parent.spacing))
+                    anchors.verticalCenter: parent.verticalCenter
                     textFormat: Text.PlainText
                     text: Model.clampText(modelData.title, 80)
                     color: "white"
@@ -635,6 +748,7 @@ Item {
                   }
                   Text {
                     id: spaceTag
+                    anchors.verticalCenter: parent.verticalCenter
                     textFormat: Text.PlainText
                     text: root.spaceSuffix(modelData)
                     color: root.accent
@@ -712,6 +826,75 @@ Item {
                   root.focusWindow(modelData.address)
                 }
               }
+
+              // Subtle hover/selected action pill (top-right): Quick Look, Minimize, Close.
+              Rectangle {
+                id: tileActions
+                visible: tile.selected && root.dragAddress === ""
+                anchors.top: parent.top
+                anchors.right: parent.right
+                anchors.margins: Style.space(10)
+                width: actionRow.implicitWidth + Style.space(12)
+                height: actionRow.implicitHeight + Style.space(6)
+                radius: height / 2
+                color: Qt.rgba(root.background.r, root.background.g, root.background.b, 0.86)
+                border.width: 1
+                border.color: Qt.rgba(root.borderColor.r, root.borderColor.g, root.borderColor.b, 0.65)
+                Row {
+                  id: actionRow
+                  anchors.centerIn: parent
+                  spacing: Style.space(10)
+                  Text {
+                    textFormat: Text.PlainText
+                    text: "⤢"
+                    color: root.foreground
+                    opacity: qlHover.containsMouse ? 1 : 0.78
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.bodySmall
+                    MouseArea {
+                      id: qlHover
+                      anchors.fill: parent
+                      anchors.margins: -5
+                      hoverEnabled: true
+                      cursorShape: Qt.PointingHandCursor
+                      onClicked: { root.selectedIndex = index; root.quickLook = true }
+                    }
+                  }
+                  Text {
+                    visible: !modelData.minimized
+                    textFormat: Text.PlainText
+                    text: "−"
+                    color: root.foreground
+                    opacity: minHover.containsMouse ? 1 : 0.78
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.bodySmall
+                    MouseArea {
+                      id: minHover
+                      anchors.fill: parent
+                      anchors.margins: -5
+                      hoverEnabled: true
+                      cursorShape: Qt.PointingHandCursor
+                      onClicked: root.minimizeWindow(modelData.address, modelData.workspaceId, modelData.app)
+                    }
+                  }
+                  Text {
+                    textFormat: Text.PlainText
+                    text: "✕"
+                    color: closeHover.containsMouse ? root.accent : root.foreground
+                    opacity: closeHover.containsMouse ? 1 : 0.78
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.caption
+                    MouseArea {
+                      id: closeHover
+                      anchors.fill: parent
+                      anchors.margins: -5
+                      hoverEnabled: true
+                      cursorShape: Qt.PointingHandCursor
+                      onClicked: root.closeWindow(modelData.address, modelData.app)
+                    }
+                  }
+                }
+              }
             }
           }
         }
@@ -783,53 +966,344 @@ Item {
       }
     }
 
+    // ---------------- Floating drag ghost (macOS Mission Control feel) -----
+    BorderSurface {
+      id: dragGhost
+      readonly property var draggedWin: root.dragAddress !== "" ? root.windowByAddress(root.dragAddress) : null
+      visible: root.opened && root.dragAddress !== "" && root.dragPoint.x >= 0
+      z: 20
+      width: Math.min(Style.space(260), ghostRow.implicitWidth + Style.space(28))
+      height: ghostRow.implicitHeight + Style.space(18)
+      x: Math.max(Style.space(8), Math.min(panel.width - width - Style.space(8), root.dragPoint.x - width / 2))
+      y: Math.max(Style.space(8), Math.min(panel.height - height - Style.space(8), root.dragPoint.y - height / 2))
+      radius: height / 2
+      color: Qt.rgba(root.background.r, root.background.g, root.background.b, 0.92)
+      borderSpec: Border.surfaceSpec("menu", "border",
+        root.dropTargetId > 0 ? root.accent : root.borderColor,
+        Math.max(1, Style.space(root.dropTargetId > 0 ? 2 : 1)))
+      scale: root.dropTargetId > 0 ? 0.92 : 1.0
+      Behavior on scale { NumberAnimation { duration: Style.duration(100); easing.type: Easing.OutCubic } }
+
+      Row {
+        id: ghostRow
+        anchors.centerIn: parent
+        spacing: Style.space(8)
+        IconImage {
+          anchors.verticalCenter: parent.verticalCenter
+          implicitSize: Style.font.title
+          source: dragGhost.draggedWin ? root.iconFor(dragGhost.draggedWin.appClass) : ""
+          visible: String(source || "") !== ""
+        }
+        Text {
+          anchors.verticalCenter: parent.verticalCenter
+          textFormat: Text.PlainText
+          text: dragGhost.draggedWin
+            ? Model.clampText(dragGhost.draggedWin.app || dragGhost.draggedWin.title, 24)
+            : ""
+          color: root.foreground
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.bodySmall
+          font.bold: true
+        }
+        Text {
+          visible: root.dropTargetId > 0
+          anchors.verticalCenter: parent.verticalCenter
+          textFormat: Text.PlainText
+          text: "→ " + Model.slotOf(root.dropTargetId)
+          color: root.accent
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.bodySmall
+          font.bold: true
+        }
+      }
+    }
+
     // ---------------- Quick Look -------------------------------------------
     Item {
       anchors.fill: parent
       anchors.margins: root.outerMargin
       visible: root.quickLook && root.opened
+      z: 10
+
+      // Clicking outside the Quick Look panel exits Quick Look.
+      MouseArea {
+        anchors.fill: parent
+        onClicked: root.quickLook = false
+      }
+
       BorderSurface {
+        id: qlPanel
         anchors.centerIn: parent
-        width: Math.min(parent.width, parent.height * 16 / 9)
-        height: width * 9 / 16
+        width: Math.min(parent.width * 0.86, Style.space(1280))
+        height: Math.min(parent.height * 0.86, Style.space(820))
         radius: root.radius
-        color: root.background
+        color: Qt.rgba(root.background.r, root.background.g, root.background.b, 0.94)
         borderSpec: Border.surfaceSpec("menu", "border", root.accent, Math.max(1, Style.space(2)))
+        clip: true
+
+        readonly property var win: root.windowAt(root.selectedIndex)
+        readonly property var wayland: (root.quickLook && root.opened)
+          ? (root.toplevelMap[root.addrAt(root.selectedIndex)] || null) : null
+
+        // Absorb clicks inside the panel so they don't dismiss Quick Look.
+        MouseArea { anchors.fill: parent }
+
+        // Metadata header.
         Item {
-          id: qlHolder
-          anchors.fill: parent
-          anchors.margins: Style.space(10)
-          property var win: root.windowAt(root.selectedIndex)
-          property var wayland: root.toplevelMap[root.addrAt(root.selectedIndex)] || null
-        }
-        ScreencopyView {
-          anchors.fill: qlHolder
-          captureSource: qlHolder.wayland
-          live: root.cfg().liveQuickLook && root.opened
-          constraintSize: Qt.size(Math.ceil(width * panel.devicePixelRatio), Math.ceil(height * panel.devicePixelRatio))
-        }
-        Row {
-          anchors.bottom: parent.bottom
-          anchors.bottomMargin: Style.space(14)
-          anchors.horizontalCenter: parent.horizontalCenter
-          spacing: Style.space(12)
-          Repeater {
-            model: ["focus", "close", "minimize", "float", "fullscreen"]
-            delegate: Text {
-              required property var modelData
+          id: qlHeader
+          anchors.top: parent.top
+          anchors.left: parent.left
+          anchors.right: parent.right
+          height: Style.space(42)
+
+          Row {
+            anchors.left: parent.left
+            anchors.leftMargin: Style.space(14)
+            anchors.right: qlCloseBtn.left
+            anchors.rightMargin: Style.space(10)
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: Style.space(8)
+
+            IconImage {
+              anchors.verticalCenter: parent.verticalCenter
+              implicitSize: Style.font.heading
+              source: qlPanel.win ? root.iconFor(qlPanel.win.appClass) : ""
+              visible: String(source || "") !== ""
+            }
+            Text {
+              anchors.verticalCenter: parent.verticalCenter
+              width: Math.min(implicitWidth, parent.width - Style.space(120))
               textFormat: Text.PlainText
-              text: root.actionLabel(modelData)
+              text: qlPanel.win ? Model.clampText(qlPanel.win.title || qlPanel.win.app, 90) : ""
               color: root.foreground
-              opacity: 0.8
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.subtitle
+              font.bold: true
+              elide: Text.ElideRight
+            }
+            Text {
+              anchors.verticalCenter: parent.verticalCenter
+              textFormat: Text.PlainText
+              text: qlPanel.win ? root.spaceSuffix(qlPanel.win) : ""
+              color: root.accent
               font.family: root.fontFamily
               font.pixelSize: Style.font.bodySmall
-              MouseArea {
-                anchors.fill: parent
-                anchors.margins: -6
-                cursorShape: Qt.PointingHandCursor
-                onClicked: root.quickLookAction(modelData)
+              font.bold: true
+            }
+          }
+
+          Text {
+            id: qlCloseBtn
+            anchors.right: parent.right
+            anchors.rightMargin: Style.space(14)
+            anchors.verticalCenter: parent.verticalCenter
+            textFormat: Text.PlainText
+            text: "✕"
+            color: root.foreground
+            opacity: 0.75
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.subtitle
+            MouseArea {
+              anchors.fill: parent
+              anchors.margins: -8
+              cursorShape: Qt.PointingHandCursor
+              onClicked: root.quickLook = false
+            }
+          }
+        }
+
+        // Aspect-preserved live preview canvas.
+        Rectangle {
+          id: qlCanvas
+          anchors.top: qlHeader.bottom
+          anchors.left: parent.left
+          anchors.right: parent.right
+          anchors.bottom: qlFooter.top
+          anchors.leftMargin: Style.space(12)
+          anchors.rightMargin: Style.space(12)
+          radius: Math.max(0, root.radius - Style.space(3))
+          color: root.previewCanvas
+
+          IconImage {
+            anchors.centerIn: parent
+            visible: !qlShot.hasContent
+            implicitSize: Math.min(parent.width, parent.height) * 0.25
+            source: qlPanel.win ? root.iconFor(qlPanel.win.appClass) : ""
+          }
+
+          Rectangle {
+            anchors.centerIn: parent
+            width: qlShot.previewW
+            height: qlShot.previewH
+            radius: Math.max(0, root.radius - Style.space(5))
+            visible: qlShot.hasContent
+            color: root.background
+            border.width: 1
+            border.color: root.previewEdge
+            clip: true
+
+            ScreencopyView {
+              id: qlShot
+              anchors.fill: parent
+              readonly property bool hasAspect: sourceSize.width > 0 && sourceSize.height > 0
+              readonly property real boxW: Math.max(1, qlCanvas.width - Style.space(16))
+              readonly property real boxH: Math.max(1, qlCanvas.height - Style.space(16))
+              readonly property real fit: hasAspect
+                ? Math.min(boxW / sourceSize.width, boxH / sourceSize.height) : 1
+              readonly property real previewW: hasAspect ? Math.round(sourceSize.width * fit) : boxW
+              readonly property real previewH: hasAspect ? Math.round(sourceSize.height * fit) : boxH
+              captureSource: qlPanel.wayland
+              live: root.quickLook && root.cfg().liveQuickLook && root.opened
+              constraintSize: Qt.size(Math.ceil(previewW * panel.devicePixelRatio),
+                                      Math.ceil(previewH * panel.devicePixelRatio))
+              paintCursor: false
+            }
+          }
+        }
+
+        // Action bar + hints footer.
+        Item {
+          id: qlFooter
+          anchors.bottom: parent.bottom
+          anchors.left: parent.left
+          anchors.right: parent.right
+          height: Style.space(52)
+
+          Row {
+            anchors.centerIn: parent
+            spacing: Style.space(10)
+            Repeater {
+              model: ["focus", "close", "minimize", "float", "fullscreen"]
+              delegate: Rectangle {
+                required property var modelData
+                width: qlActText.implicitWidth + Style.space(18)
+                height: qlActText.implicitHeight + Style.space(10)
+                radius: height / 2
+                color: qlActMouse.containsMouse
+                  ? Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.25)
+                  : root.cardFill
+                border.width: 1
+                border.color: qlActMouse.containsMouse ? root.accent : root.borderColor
+                Text {
+                  id: qlActText
+                  anchors.centerIn: parent
+                  textFormat: Text.PlainText
+                  text: root.actionLabel(modelData)
+                  color: root.foreground
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.bodySmall
+                }
+                MouseArea {
+                  id: qlActMouse
+                  anchors.fill: parent
+                  hoverEnabled: true
+                  cursorShape: Qt.PointingHandCursor
+                  onClicked: root.quickLookAction(modelData)
+                }
               }
             }
+          }
+
+          Text {
+            anchors.right: parent.right
+            anchors.rightMargin: Style.space(14)
+            anchors.verticalCenter: parent.verticalCenter
+            visible: qlPanel.width > Style.space(840)
+            textFormat: Text.PlainText
+            text: strings.t("quicklook.hints")
+            color: root.foreground
+            opacity: 0.5
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
+          }
+        }
+      }
+    }
+
+    // ---------------- Keyboard shortcuts help (?) --------------------------
+    Item {
+      anchors.fill: parent
+      visible: root.showHelp && root.opened
+      z: 15
+
+      MouseArea {
+        anchors.fill: parent
+        onClicked: root.showHelp = false
+      }
+
+      BorderSurface {
+        anchors.centerIn: parent
+        width: Math.min(Style.space(460), parent.width - root.outerMargin * 2)
+        height: helpCol.implicitHeight + Style.space(36)
+        radius: root.radius
+        color: Qt.rgba(root.background.r, root.background.g, root.background.b, 0.96)
+        borderSpec: Border.surfaceSpec("menu", "border", root.accent, Math.max(1, Style.space(2)))
+
+        MouseArea { anchors.fill: parent }
+
+        Column {
+          id: helpCol
+          anchors.centerIn: parent
+          width: parent.width - Style.space(36)
+          spacing: Style.space(8)
+
+          Text {
+            textFormat: Text.PlainText
+            text: strings.t("help.title")
+            color: root.accent
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.subtitle
+            font.bold: true
+          }
+
+          Repeater {
+            model: [
+              ["← ↑ → ↓ / h j k l", "Navigate windows"],
+              ["Tab / Shift+Tab", "Next / previous window"],
+              ["Enter", "Focus (or restore minimized)"],
+              ["Space", "Quick Look preview"],
+              ["1 – 9, 0", "Preview space (twice to switch)"],
+              ["/  or  Ctrl+F", "Search windows"],
+              ["a  /  w", "App Exposé / All apps"],
+              ["d  /  g", "Show Desktop / All displays"],
+              ["x  /  m", "Close / Minimize window"],
+              ["f  /  Shift+F", "Toggle float / Fullscreen"],
+              ["Esc", "Back / Clear / Close"]
+            ]
+            delegate: Item {
+              required property var modelData
+              width: helpCol.width
+              height: keyText.implicitHeight + Style.space(2)
+              Text {
+                id: keyText
+                anchors.left: parent.left
+                textFormat: Text.PlainText
+                text: modelData[0]
+                color: root.accent
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.bodySmall
+                font.bold: true
+              }
+              Text {
+                anchors.right: parent.right
+                textFormat: Text.PlainText
+                text: modelData[1]
+                color: root.foreground
+                opacity: 0.85
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.bodySmall
+              }
+            }
+          }
+
+          Text {
+            anchors.horizontalCenter: parent.horizontalCenter
+            textFormat: Text.PlainText
+            text: strings.t("help.close")
+            color: root.foreground
+            opacity: 0.55
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
           }
         }
       }
@@ -872,6 +1346,18 @@ Item {
         try { data = JSON.parse(text) } catch (e) { data = [] }
         root.rawClients = Array.isArray(data) ? data : []
         root.rebuild()
+        if (root.pendingAppActive) {
+          root.pendingAppActive = false
+          var cls = root.resolveActiveClass()
+          if (cls) { root.appFilter = cls; root.mode = "app" }
+          else { root.appFilter = ""; root.mode = "overview"; root.toast(strings.t("toast.noActive")) }
+          root.rebuildVisible()
+        }
+        if (root.pendingSelect !== "") {
+          root.selectAddress(root.pendingSelect)
+          root.pendingSelect = ""
+        }
+        if (root.selectedIndex < 0 && root.visibleWindows.length > 0) root.selectedIndex = 0
       }
     }
   }
@@ -951,10 +1437,11 @@ Item {
       if (wss[w]) wsList.push({ id: wss[w].id, name: String(wss[w].name || wss[w].id) })
 
     var vals = root.cfg()
-    root.windows = Model.normalizeClients(root.rawClients, {
+    var normalized = Model.normalizeClients(root.rawClients, {
       includeSpecial: true,
       showMinimized: vals.showMinimizedWindows
     })
+    root.windows = Model.applyPendingMoves(normalized, root.pendingMoves, Date.now())
 
     root.entries = Model.workspaceEntries(wsList, root.scopeWindows(root.windows), root.focusedBlock, root.activeWorkspaceId)
     root.rebuildVisible()
@@ -1013,6 +1500,12 @@ Item {
     if (index < 0 || index >= root.visibleWindows.length) return null
     return root.visibleWindows[index]
   }
+  function windowByAddress(address) {
+    var a = Model.ensure0x(address)
+    for (var i = 0; i < root.windows.length; i++)
+      if (root.windows[i].address === a) return root.windows[i]
+    return null
+  }
   function selectAddress(address) {
     var a = Model.ensure0x(address)
     for (var i = 0; i < root.visibleWindows.length; i++)
@@ -1022,7 +1515,7 @@ Item {
   function miniRects(workspaceId, w, h) {
     if (w <= 0 || h <= 0) return []
     var wins = root.windows.filter(function (x) { return Number(x.workspaceId) === Number(workspaceId) })
-    return Model.miniWindowRects(wins, w, h, 8)
+    return Model.miniWindowRects(wins, w, h, 8, panel.width, panel.height)
   }
 
   function badges(w) {
@@ -1052,6 +1545,9 @@ Item {
     var at = Hyprland.activeToplevel
     // Hyprland.activeToplevel is a Hyprland toplevel: .address is on it directly.
     if (at && at.address) return Model.ensure0x(at.address)
+    // Fallback: hyprctl clients -j marks the focused window with focusHistoryID === 0.
+    for (var i = 0; i < root.windows.length; i++)
+      if (root.windows[i].focusOrder === 0) return root.windows[i].address
     return ""
   }
 
@@ -1063,43 +1559,46 @@ Item {
     root.mode = payload.mode
     root.scope = payload.scope
     root.query = payload.query
+    root.searchActive = payload.query !== ""
     root.appFilter = payload.app
+    root.pendingAppActive = (payload.app === "active")
     root.quickLook = false
     root.showHelp = false
     root.dragAddress = ""
     root.dropTargetId = 0
+    root.liveAddress = ""
+    liveDwellTimer.stop()
     root.selectedIndex = -1
     root.selectedSpaceId = 0
     root.pendingMoves = []
     root.opened = true
     root.grabGlass()
     root.refreshSources()
+    root.resolveWallpaper()
     if (service && typeof service.refreshModes === "function") service.refreshModes()
     if (payload.workspace > 0) { root.activeWorkspaceId = payload.workspace; root.selectedSpaceId = payload.workspace }
-    if (root.mode === "desktop") { root.resolveWallpaper(); return }
+    if (root.mode === "desktop") return
+    root.pendingSelect = payload.select !== "" ? payload.select : ""
     clientsProc.running = true
-    if (payload.select !== "") root.pendingSelect = payload.select
     Qt.callLater(function () {
       if (!root.opened) return
-      if (root.appFilter === "active") {
-        var cls = root.resolveActiveClass()
-        if (cls) root.appFilter = cls
-        else { root.appFilter = ""; root.mode = "overview"; root.toast(strings.t("toast.noActive")) }
-        root.rebuildVisible()
-      }
-      if (root.pendingSelect) { root.selectAddress(root.pendingSelect); root.pendingSelect = "" }
-      if (root.selectedIndex < 0 && root.visibleWindows.length > 0) root.selectedIndex = 0
       keyCatcher.forceActiveFocus()
     })
   }
 
   function close() {
+    liveDwellTimer.stop()
+    root.liveAddress = ""
     root.opened = false
     root.quickLook = false
+    root.showHelp = false
+    root.searchActive = false
+    root.pendingAppActive = false
     root.trackingGesture = false
     root.selectedIndex = -1
     root.selectedSpaceId = 0
     root.dragAddress = ""
+    root.dropTargetId = 0
     root.query = ""
     root.appFilter = ""
     root.mode = "overview"
@@ -1141,7 +1640,17 @@ Item {
   function doDispatch(expr) { if (expr && expr !== "") Hyprland.dispatch(expr) }
   function doDispatchList(list) { var a = list || []; for (var i = 0; i < a.length; i++) doDispatch(a[i]) }
 
-  function focusWindow(address) { doDispatch(Dispatch.focusWindow(address)); dismiss() }
+  function focusWindow(address) {
+    var win = root.windowByAddress(address)
+    if (win && win.minimized) {
+      var origin = Model.minimizedOrigin(win) || (root.activeWorkspaceId > 0 ? root.activeWorkspaceId : 1)
+      doDispatchList(Dispatch.restoreWindow(address, origin))
+      dismiss()
+      return
+    }
+    doDispatch(Dispatch.focusWindow(address))
+    dismiss()
+  }
   function closeWindow(address, label) {
     doDispatch(Dispatch.closeWindow(address))
     if (label) root.toast(strings.t("toast.closed").replace("%1", label))
@@ -1160,6 +1669,7 @@ Item {
     if (expr === "") return
     doDispatch(expr)
     root.pendingMoves.push({ address: Model.ensure0x(address), to: Number(workspaceId), ts: Date.now() })
+    root.rebuild()
     if (label) root.toast(strings.t("toast.moved").replace("%1", label).replace("%2", Model.slotOf(workspaceId)))
     root.ignoreWorkspaceUntil = Date.now() + 500
     root.queueRefresh(460)
@@ -1230,6 +1740,8 @@ Item {
     root.mode = "overview"
     root.appFilter = ""
     root.selectedSpaceId = 0
+    root.query = ""
+    root.searchActive = false
     root.quickLook = false
     root.selectedIndex = 0
     root.rebuildVisible()
@@ -1275,12 +1787,21 @@ Item {
 
   function handleKey(event) {
     var count = root.visibleWindows.length
+    var ctrl = (event.modifiers & Qt.ControlModifier) !== 0
+    var shift = (event.modifiers & Qt.ShiftModifier) !== 0
+    var alt = (event.modifiers & Qt.AltModifier) !== 0
+
     if (event.key === Qt.Key_Escape) {
       if (root.quickLook) root.quickLook = false
       else if (root.showHelp) root.showHelp = false
+      else if (root.query !== "") { root.query = ""; root.searchActive = false; root.rebuildVisible() }
+      else if (root.searchActive) root.searchActive = false
       else if (root.selectedSpaceId > 0) root.clearSpacePreview()
-      else if (root.query) { root.query = ""; root.rebuildVisible() }
       else root.dismiss()
+      event.accepted = true; return
+    }
+    if (root.showHelp) {
+      if (event.key === Qt.Key_Question) root.showHelp = false
       event.accepted = true; return
     }
     if (root.mode === "desktop") {
@@ -1289,41 +1810,94 @@ Item {
       }
       event.accepted = true; return
     }
-    if (event.text >= "1" && event.text <= "9") { root.activateSlot(Number(event.text)); event.accepted = true; return }
-    if (event.text === "0") { root.activateSlot(10); event.accepted = true; return }
 
-    var rk = Commons.Util.readingKey ? Commons.Util.readingKey(event) : event.key
-    if (rk === Qt.Key_Left || event.key === Qt.Key_H) { root.moveSelected("left"); event.accepted = true; return }
-    if (rk === Qt.Key_Right || event.key === Qt.Key_L) { root.moveSelected("right"); event.accepted = true; return }
-    if (rk === Qt.Key_Up || event.key === Qt.Key_K) { root.moveSelected("up"); event.accepted = true; return }
-    if (rk === Qt.Key_Down || event.key === Qt.Key_J) { root.moveSelected("down"); event.accepted = true; return }
-    if (event.key === Qt.Key_Tab) { root.cycleSelected(event.modifiers & Qt.ShiftModifier ? -1 : 1); event.accepted = true; return }
+    // Quick Look keyboard map: arrows / [ ] cycle windows, Space closes, Enter focuses.
+    if (root.quickLook) {
+      var qrk = Util.readingKey ? Util.readingKey(event) : event.key
+      if (qrk === Qt.Key_Left || event.key === Qt.Key_BracketLeft || event.key === Qt.Key_Backtab
+          || (event.key === Qt.Key_Tab && shift)) {
+        root.cycleSelected(-1); event.accepted = true; return
+      }
+      if (qrk === Qt.Key_Right || event.key === Qt.Key_BracketRight || event.key === Qt.Key_Tab) {
+        root.cycleSelected(1); event.accepted = true; return
+      }
+      if (event.key === Qt.Key_Space) { root.quickLook = false; event.accepted = true; return }
+      if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+        var qw = root.windowAt(root.selectedIndex)
+        if (qw) root.focusWindow(qw.address)
+        event.accepted = true; return
+      }
+      if (event.key === Qt.Key_X) { root.quickLookAction("close"); event.accepted = true; return }
+      if (event.key === Qt.Key_M) { root.quickLookAction("minimize"); event.accepted = true; return }
+      if (event.key === Qt.Key_F && shift) { root.quickLookAction("fullscreen"); event.accepted = true; return }
+      if (event.key === Qt.Key_F) { root.quickLookAction("float"); event.accepted = true; return }
+      event.accepted = true; return
+    }
+
+    // Ctrl+F enters search from anywhere.
+    if (ctrl && event.key === Qt.Key_F) {
+      root.searchActive = true; event.accepted = true; return
+    }
+
+    // Arrow / Tab / Enter always navigate & activate, even while searching.
+    var rk = Util.readingKey ? Util.readingKey(event) : event.key
+    if (rk === Qt.Key_Left) { root.moveSelected("left"); event.accepted = true; return }
+    if (rk === Qt.Key_Right) { root.moveSelected("right"); event.accepted = true; return }
+    if (rk === Qt.Key_Up) { root.moveSelected("up"); event.accepted = true; return }
+    if (rk === Qt.Key_Down) { root.moveSelected("down"); event.accepted = true; return }
+    if (event.key === Qt.Key_Tab) { root.cycleSelected(shift ? -1 : 1); event.accepted = true; return }
     if (event.key === Qt.Key_Backtab) { root.cycleSelected(-1); event.accepted = true; return }
     if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
       var w = root.windowAt(root.selectedIndex) || (count > 0 ? root.visibleWindows[0] : null)
       if (w) root.focusWindow(w.address)
       event.accepted = true; return
     }
+
+    // Active search mode: all printable chars and filter-edit keys go to `query`
+    // so letters like f/m/a/d/x/h/j/k/l and digits are never hijacked.
+    if (root.searchActive || root.query !== "") {
+      if (Util.editsFilter && Util.editsFilter(event, root.query)) {
+        root.query = Util.editedFilter(event, root.query)
+        root.rebuildVisible()
+        event.accepted = true; return
+      }
+      if (event.key === Qt.Key_Backspace) {
+        if (root.query.length > 0) { root.query = root.query.slice(0, -1); root.rebuildVisible() }
+        else root.searchActive = false
+        event.accepted = true; return
+      }
+      if (!ctrl && !alt && event.text && event.text.length === 1) {
+        var sc = event.text.charCodeAt(0)
+        if (sc >= 32 && sc !== 127 && root.query.length < 128) {
+          root.query = root.query + event.text
+          root.rebuildVisible()
+          event.accepted = true; return
+        }
+      }
+      return
+    }
+
+    // Overview shortcuts (only when not actively typing a search).
+    if (event.key === Qt.Key_Question || event.text === "?") { root.showHelp = !root.showHelp; event.accepted = true; return }
+    if (event.key === Qt.Key_Slash && !shift) { root.searchActive = true; event.accepted = true; return }
+    if (!ctrl && !alt && event.text >= "1" && event.text <= "9") { root.activateSlot(Number(event.text)); event.accepted = true; return }
+    if (!ctrl && !alt && event.text === "0") { root.activateSlot(10); event.accepted = true; return }
+    if (event.key === Qt.Key_H) { root.moveSelected("left"); event.accepted = true; return }
+    if (event.key === Qt.Key_L) { root.moveSelected("right"); event.accepted = true; return }
+    if (event.key === Qt.Key_K) { root.moveSelected("up"); event.accepted = true; return }
+    if (event.key === Qt.Key_J) { root.moveSelected("down"); event.accepted = true; return }
     if (event.key === Qt.Key_Space) {
-      if (count > 0) { if (root.selectedIndex < 0) root.selectedIndex = 0; root.quickLook = !root.quickLook }
+      if (count > 0) { if (root.selectedIndex < 0) root.selectedIndex = 0; root.quickLook = true }
       event.accepted = true; return
     }
     if (event.key === Qt.Key_X) { var wx = root.windowAt(root.selectedIndex); if (wx) root.closeWindow(wx.address, wx.app); event.accepted = true; return }
     if (event.key === Qt.Key_M) { var wm = root.windowAt(root.selectedIndex); if (wm) root.minimizeWindow(wm.address, wm.workspaceId, wm.app); event.accepted = true; return }
+    if (event.key === Qt.Key_F && shift) { var wfs = root.windowAt(root.selectedIndex); if (wfs) root.toggleFullscreen(wfs.address); event.accepted = true; return }
     if (event.key === Qt.Key_F) { var wf = root.windowAt(root.selectedIndex); if (wf) root.toggleFloat(wf.address); event.accepted = true; return }
     if (event.key === Qt.Key_D) { root.mode = "desktop"; root.quickLook = false; root.resolveWallpaper(); event.accepted = true; return }
     if (event.key === Qt.Key_A) { var wa = root.windowAt(root.selectedIndex); if (wa) root.showApp(wa.appClass || wa.app); event.accepted = true; return }
     if (event.key === Qt.Key_G) { root.scope = root.scope === "monitor" ? "all" : "monitor"; root.rebuild(); event.accepted = true; return }
     if (event.key === Qt.Key_W) { root.showAllApps(); event.accepted = true; return }
-    if (event.key === Qt.Key_Question) { root.showHelp = !root.showHelp; event.accepted = true; return }
-
-    if (!event.modifiers && event.text && event.text.length === 1) {
-      var code = event.text.charCodeAt(0)
-      if (code >= 32 && code !== 127) { root.query = root.query + event.text; root.rebuildVisible(); event.accepted = true; return }
-    }
-    if (event.key === Qt.Key_Backspace && root.query.length > 0) {
-      root.query = root.query.slice(0, -1); root.rebuildVisible(); event.accepted = true; return
-    }
   }
 
   function moveSelected(direction) {

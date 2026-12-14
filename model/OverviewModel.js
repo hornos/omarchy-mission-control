@@ -439,9 +439,11 @@ function gridColumns(count, maxColumns) {
 }
 
 // Mini window rectangles for a space-card preview. Places each window as a
-// small block scaled from its real geometry into (w,h), clamped to maxRects,
-// with a deterministic offset so overlaps stay visible.
-function miniWindowRects(windows, w, h, maxRects) {
+// small block scaled from its real geometry into (w,h), clamped to maxRects.
+// When monitor bounds (screenW, screenH) are given, scales against the real
+// desktop area (0..screenW, 0..screenH) so a single small window sits at its
+// true relative position and size instead of filling the card.
+function miniWindowRects(windows, w, h, maxRects, screenW, screenH) {
   var list = windows || []
   var cap = Math.max(0, Number(maxRects) || 8)
   var rects = []
@@ -456,25 +458,78 @@ function miniWindowRects(windows, w, h, maxRects) {
     rects.push({ address: win.address, x: rx, y: ry, w: sw, h: sh })
   }
   if (rects.length === 0) return []
-  var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
-  for (var r = 0; r < rects.length; r++) {
-    minX = Math.min(minX, rects[r].x); minY = Math.min(minY, rects[r].y)
-    maxX = Math.max(maxX, rects[r].x + rects[r].w); maxY = Math.max(maxY, rects[r].y + rects[r].h)
+  var monW = Number(screenW) || 0, monH = Number(screenH) || 0
+  var minX, minY, cw, ch
+  if (monW > 0 && monH > 0) {
+    minX = 0; minY = 0; cw = monW; ch = monH
+  } else {
+    minX = Infinity; minY = Infinity
+    var maxX = -Infinity, maxY = -Infinity
+    for (var r = 0; r < rects.length; r++) {
+      minX = Math.min(minX, rects[r].x); minY = Math.min(minY, rects[r].y)
+      maxX = Math.max(maxX, rects[r].x + rects[r].w); maxY = Math.max(maxY, rects[r].y + rects[r].h)
+    }
+    cw = Math.max(1, maxX - minX); ch = Math.max(1, maxY - minY)
   }
-  var cw = Math.max(1, maxX - minX), ch = Math.max(1, maxY - minY)
   var scale = Math.min(w / cw, h / ch)
+  var ox = (w - cw * scale) / 2
+  var oy = (h - ch * scale) / 2
   var out = []
   for (var k = 0; k < rects.length; k++) {
     var b = rects[k]
+    var bx = Math.max(0, Math.min(w - 2, ox + (b.x - minX) * scale))
+    var by = Math.max(0, Math.min(h - 2, oy + (b.y - minY) * scale))
+    var bw = Math.max(2, Math.min(w - bx, b.w * scale))
+    var bh = Math.max(2, Math.min(h - by, b.h * scale))
     out.push({
       address: b.address,
-      x: (b.x - minX) * scale,
-      y: (b.y - minY) * scale,
-      width: Math.max(2, b.w * scale),
-      height: Math.max(2, b.h * scale)
+      x: bx,
+      y: by,
+      width: bw,
+      height: bh
     })
   }
   return out
+}
+
+// Apply optimistic pendingMoves ({ address, to, ts }) to normalized window rows
+// so drag-to-space updates the UI immediately while Hyprland reconciles.
+function applyPendingMoves(windows, pendingMoves, now) {
+  var list = windows || []
+  var moves = pendingMoves || []
+  if (moves.length === 0) return list
+  var t = Number(now) || Date.now()
+  var byAddr = {}
+  for (var i = 0; i < moves.length; i++) {
+    var m = moves[i]
+    if (!m || !m.address || !isValidWorkspaceId(m.to)) continue
+    if (t - (Number(m.ts) || 0) > 2000) continue
+    byAddr[ensure0x(m.address)] = Number(m.to)
+  }
+  var hasAny = false
+  for (var k in byAddr) { hasAny = true; break }
+  if (!hasAny) return list
+  return list.map(function (w) {
+    var dest = byAddr[w.address]
+    if (!dest || Number(w.workspaceId) === dest) return w
+    return Object.assign({}, w, {
+      workspaceId: dest,
+      workspaceName: String(dest),
+      minimized: false,
+      special: false
+    })
+  })
+}
+
+// Extract the origin workspace id from an Omarchy minimize tag
+// ("omarchy-minimized-from-<N>"), or 0 if absent.
+function minimizedOrigin(window) {
+  var tags = (window && window.tags) || []
+  for (var i = 0; i < tags.length; i++) {
+    var m = String(tags[i]).match(/^omarchy-minimized-from-(\d+)$/)
+    if (m) return Number(m[1])
+  }
+  return 0
 }
 
 // ---- selection / navigation ----------------------------------------------
@@ -596,6 +651,8 @@ if (typeof module !== "undefined" && module.exports) {
     gridColumns: gridColumns,
     fitGrid: fitGrid,
     miniWindowRects: miniWindowRects,
+    applyPendingMoves: applyPendingMoves,
+    minimizedOrigin: minimizedOrigin,
     moveSelection: moveSelection,
     cycleSelection: cycleSelection,
     selectionAfterChange: selectionAfterChange,

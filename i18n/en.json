@@ -2,7 +2,8 @@
   "name": "Mission Control",
   "description": "Mission Control for Omarchy: Spaces, window overview, app expose, show desktop, Quick Look, and window actions.",
 
-  "search.placeholder": "Type to search windows",
+  "search.placeholder": "Press / to search windows",
+  "search.activePlaceholder": "Type to filter windows…",
   "grid.empty": "No windows",
   "grid.emptyQuery": "No matching windows",
   "grid.more": "+%1 more",
@@ -33,12 +34,15 @@
   "badge.floating": "Floating",
   "badge.special": "Special",
 
-  "hints": "Click to focus · drag to a space · w all apps · Esc closes",
+  "hints": "Click to focus · drag to a space · / search · Space Quick Look · ? shortcuts · Esc closes",
   "hints.preview": "Previewing space %1 · click a window to go · click the space again (or press its number) to switch · Esc back",
   "action.allWindows": "All windows",
   "action.showAllApps": "All apps",
   "grid.emptySpace": "No windows on this space",
   "quicklook.title": "Quick Look",
   "quicklook.workspace": "Space %1",
-  "quicklook.monitor": "Monitor %1"
+  "quicklook.monitor": "Monitor %1",
+  "quicklook.hints": "← / → switch window · Enter focus · Space / Esc back",
+  "help.title": "Keyboard Shortcuts",
+  "help.close": "Press ? or Esc to close"
 }

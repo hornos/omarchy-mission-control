@@ -51,6 +51,7 @@ Item {
   // config reload, and a focus switch (mode files are written lazily). The
   // overlay reads service.modeById, so the symbol is already correct on open.
   property var modeById: ({})
+  property bool modesStale: false
 
   // Absolute path to the helper, resolved next to Service.qml.
   readonly property string modesScript: {
@@ -73,6 +74,10 @@ Item {
           if (id && mode) map[id] = mode
         }
         service.modeById = map
+        if (service.modesStale) {
+          service.modesStale = false
+          modesTimer.restart()
+        }
       }
     }
   }
@@ -81,28 +86,30 @@ Item {
   Timer {
     id: modesTimer
     interval: 150
-    onTriggered: modesProc.running = true
+    onTriggered: {
+      if (modesProc.running) { service.modesStale = true; return }
+      modesProc.running = true
+    }
   }
   function refreshModes() { modesTimer.restart() }
 
-  // Nerd Font glyphs matching the Omarchy bar's modeGlyph().
-  function modeFor(id) {
-    var m = service.modeById[String(id)]
-    return (m === "scrolling" || m === "floating" || m === "dwindle") ? m : "dwindle"
-  }
-  function modeGlyph(mode) {
-    if (mode === "scrolling") return "󰝥"
-    if (mode === "floating") return "󰔶"
-    return "󱓻"
-  }
-
+  // Combined Hyprland raw-event handler: layout-mode refresh + custom gesture bridge.
   Connections {
     target: Hyprland
     function onRawEvent(event) {
       if (!event) return
       var name = String(event.name || "")
-      // Anything that can create/destroy a workspace, move it between monitors,
-      // change which workspace is active, or rewrite a mode file.
+      if (name === "custom") {
+        var data = String(event.data || "")
+        var prefix = service.pluginId + ":"
+        if (data.indexOf(prefix) !== 0) return
+        var verb = data.substring(prefix.length).split(":")[0]
+        if (verb === "open") service.trigger("overview")
+        else if (verb === "toggle") service.toggle()
+        else if (verb === "desktop") service.trigger("desktop")
+        else if (verb === "app") service.trigger("app")
+        return
+      }
       if (name === "createworkspace" || name === "destroyworkspace"
           || name === "moveworkspacev2" || name === "configreloaded"
           || name === "workspacev2" || name === "openwindow" || name === "closewindow"
@@ -200,28 +207,6 @@ Item {
           service.trigger(corner.info.action)
         }
       }
-    }
-  }
-
-  // ---- gesture / custom-event bridge --------------------------------------
-  //
-  // input.lua dispatches hl.dsp.event("<id>:<verb>"). Quickshell surfaces these
-  // as Hyprland raw events named "custom" with data "<id>:<verb>". Simple verbs
-  // (open/toggle/desktop/app) summon here; the live-gesture phases
-  // (start/update/finish) are handled by the overlay itself, which shares this
-  // service instance and listens for the same events.
-  Connections {
-    target: Hyprland
-    function onRawEvent(event) {
-      if (!event || String(event.name) !== "custom") return
-      var data = String(event.data || "")
-      var prefix = service.pluginId + ":"
-      if (data.indexOf(prefix) !== 0) return
-      var verb = data.substring(prefix.length).split(":")[0]
-      if (verb === "open") service.trigger("overview")
-      else if (verb === "toggle") service.toggle()
-      else if (verb === "desktop") service.trigger("desktop")
-      else if (verb === "app") service.trigger("app")
     }
   }
 

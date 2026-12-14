@@ -207,6 +207,34 @@ test("miniWindowRects scales geometry", () => {
   assert.ok(rects[0].x <= 1)
   assert.ok(rects[0].width > 50 && rects[0].width <= 101)
   assert.equal(model.miniWindowRects([{ address: "x", at: [0, 0], size: [0, 0] }], 10, 10, 8).length, 0)
+
+  // Monitor-relative scaling: a small centered window does not fill the card
+  const small = [{ address: "0x3", at: [760, 240], size: [400, 600] }]
+  const monRects = model.miniWindowRects(small, 192, 108, 8, 1920, 1080)
+  assert.equal(monRects.length, 1)
+  assert.ok(monRects[0].width >= 38 && monRects[0].width <= 42, "width ~40: " + monRects[0].width)
+  assert.ok(monRects[0].x >= 74 && monRects[0].x <= 78, "x ~76: " + monRects[0].x)
+})
+
+test("applyPendingMoves overrides workspace optimistically and expires stale entries", () => {
+  const now = 10000
+  const wins = [
+    { address: "0x1", workspaceId: 1, workspaceName: "1", minimized: false, special: false },
+    { address: "0x2", workspaceId: 1, workspaceName: "1", minimized: false, special: false },
+  ]
+  const moves = [
+    { address: "0x1", to: 4, ts: now - 300 },
+    { address: "0x2", to: 5, ts: now - 5000 }, // expired
+  ]
+  const out = model.applyPendingMoves(wins, moves, now)
+  assert.equal(out[0].workspaceId, 4)
+  assert.equal(out[1].workspaceId, 1, "expired move ignored")
+})
+
+test("minimizedOrigin reads omarchy-minimized-from tag", () => {
+  assert.equal(model.minimizedOrigin({ tags: ["omarchy-floating-workspace", "omarchy-minimized-from-3"] }), 3)
+  assert.equal(model.minimizedOrigin({ tags: [] }), 0)
+  assert.equal(model.minimizedOrigin(null), 0)
 })
 
 test("selection navigation", () => {
