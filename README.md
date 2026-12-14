@@ -46,11 +46,12 @@ omarchy-shell shell summon io.github.hornos.mission-control '{"mode":"desktop"}'
 omarchy-shell shell summon io.github.hornos.mission-control '{"workspace":3,"query":"mail"}'
 ```
 
-Suggested keybind (Hyprland Lua, in `~/.config/hypr/bindings.lua`) and safe gesture:
+Suggested keybind (Hyprland Lua, in `~/.config/hypr/bindings.lua` — uses `hl.dsp.event` for instant zero-subprocess toggling) and safe gesture:
 
 ```lua
-o.bind("SUPER + GRAVE", "Mission Control", hl.dsp.exec_cmd(
-  "omarchy-shell shell toggle io.github.hornos.mission-control '{}'"))
+o.bind("F3", "Mission Control", hl.dsp.event("io.github.hornos.mission-control:toggle"))
+o.bind("CTRL + UP", "Mission Control", hl.dsp.event("io.github.hornos.mission-control:toggle"))
+o.bind("CTRL + DOWN", "App Exposé", hl.dsp.event("io.github.hornos.mission-control:toggle-app"))
 
 hl.gesture({
   fingers = 4, direction = "up",

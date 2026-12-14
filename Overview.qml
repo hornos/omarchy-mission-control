@@ -109,6 +109,7 @@ Item {
   // blurred. A live capture would feed the overlay's own surface back into it.
   property var shotSource: null
   property int shotSerial: 0
+  property var _iconCache: ({})
 
   // ---- settings (own copy; Service reads the same file) -------------------
   readonly property string settingsPath: Quickshell.env("HOME") + "/.config/omarchy/mission-control.json"
@@ -183,6 +184,9 @@ Item {
         captureSource: root.shotSource
         live: false
         paintCursor: false
+        // Quarter-res still + blurMax 24 is visually identical to 1080p blur
+        // while using 1/16th the GPU bandwidth on weak iGPUs/dGPUs.
+        constraintSize: Qt.size(Math.max(1, Math.ceil(width / 4)), Math.max(1, Math.ceil(height / 4)))
       }
       MultiEffect {
         anchors.fill: desktopShot
@@ -190,7 +194,7 @@ Item {
         autoPaddingEnabled: false
         blurEnabled: true
         blur: root.cfg().glassBlur
-        blurMax: 64
+        blurMax: 24
         saturation: -0.05
       }
     }
@@ -230,9 +234,12 @@ Item {
       Image {
         anchors.fill: parent
         fillMode: Image.PreserveAspectCrop
-        source: root.wallpaperUrl
-        sourceSize.width: Math.ceil(width * panel.devicePixelRatio)
-        sourceSize.height: Math.ceil(height * panel.devicePixelRatio)
+        // Only bind source while in desktop mode and decode off the GUI thread
+        // (avoids synchronous 6K JPEG decode stalls on normal overview open).
+        source: (root.mode === "desktop" && root.opened) ? root.wallpaperUrl : ""
+        sourceSize.width: Math.max(1, Math.ceil(width * panel.devicePixelRatio))
+        sourceSize.height: Math.max(1, Math.ceil(height * panel.devicePixelRatio))
+        asynchronous: true
         smooth: true
         onStatusChanged: if (status === Image.Error) root.wallpaperUrl = ""
       }
@@ -265,9 +272,9 @@ Item {
       anchors.margins: root.outerMargin
       visible: root.mode !== "desktop" && root.opened
       opacity: root.opened ? 1 : 0
-      scale: root.opened ? 1.0 : 0.97
-      Behavior on opacity { NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
-      Behavior on scale { NumberAnimation { duration: Style.duration(180); easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut } }
+      scale: root.opened ? 1.0 : 0.98
+      Behavior on opacity { NumberAnimation { duration: Style.duration(110); easing.type: Easing.OutCubic } }
+      Behavior on scale { NumberAnimation { duration: Style.duration(110); easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut } }
 
       // Search pill -----------------------------------------------------------
       BorderSurface {
@@ -417,15 +424,16 @@ Item {
             Math.max(1, Style.space((isActive || isPicked || isDropTarget) ? 3 : 1)))
 
           // Subtle desktop wallpaper inside each Space card (macOS Mission Control
-          // miniature desktop look), decoded at card size to stay cheap on weak GPUs.
+          // miniature desktop look). Fixed 320x180 sourceSize + cache lets Qt
+          // decode the wallpaper once and share one tiny texture across all cards.
           Image {
             anchors.fill: parent
             anchors.margins: Style.space(2)
             visible: root.wallpaperUrl !== "" && spaceCard.modelData.kind !== "new"
             source: root.wallpaperUrl
             fillMode: Image.PreserveAspectCrop
-            sourceSize.width: Math.max(1, Math.ceil(spaceCard.width * panel.devicePixelRatio))
-            sourceSize.height: Math.max(1, Math.ceil(spaceCard.height * panel.devicePixelRatio))
+            sourceSize: Qt.size(320, 180)
+            cache: true
             opacity: spaceCard.isDropTarget ? 0.52 : (spaceCard.isActive || spaceCard.isPicked ? 0.42 : 0.26)
             smooth: true
             asynchronous: true
@@ -1530,9 +1538,13 @@ Item {
 
   function iconFor(appClass) {
     if (!appClass) return ""
-    var entry = DesktopEntries.heuristicLookup ? DesktopEntries.heuristicLookup(String(appClass)) : null
-    var name = entry && entry.icon ? entry.icon : String(appClass).toLowerCase()
-    return Quickshell.iconPath(name, true)
+    var key = String(appClass)
+    if (root._iconCache[key] !== undefined) return root._iconCache[key]
+    var entry = DesktopEntries.heuristicLookup ? DesktopEntries.heuristicLookup(key) : null
+    var name = entry && entry.icon ? entry.icon : key.toLowerCase()
+    var resolved = Quickshell.iconPath(name, true)
+    root._iconCache[key] = resolved
+    return resolved
   }
 
   function resolveActiveClass() {
@@ -1554,6 +1566,18 @@ Item {
   // ======================================================================
   //  Actions
   // ======================================================================
+  function syncToplevelMap() {
+    var map = ({})
+    var tls = Hyprland.toplevels ? Hyprland.toplevels.values : []
+    for (var i = 0; i < tls.length; i++) {
+      var t = tls[i]
+      if (!t) continue
+      var a = Model.ensure0x(t.address)
+      if (a !== "") map[a] = t.wayland ? t.wayland : t
+    }
+    root.toplevelMap = map
+  }
+
   function open(payloadJson) {
     var payload = Model.parsePayload(payloadJson)
     root.mode = payload.mode
@@ -1568,16 +1592,18 @@ Item {
     root.dropTargetId = 0
     root.liveAddress = ""
     liveDwellTimer.stop()
-    root.selectedIndex = -1
     root.selectedSpaceId = 0
     root.pendingMoves = []
+    if (payload.workspace > 0) { root.activeWorkspaceId = payload.workspace; root.selectedSpaceId = payload.workspace }
+    // Populate toplevelMap synchronously before mapping so warm tiles paint
+    // on frame 1 while clientsProc reconciles in the background.
+    root.syncToplevelMap()
     root.opened = true
     root.grabGlass()
     root.refreshSources()
-    root.resolveWallpaper()
+    if (root.wallpaperUrl === "") root.resolveWallpaper()
     if (service && typeof service.refreshModes === "function") service.refreshModes()
-    if (payload.workspace > 0) { root.activeWorkspaceId = payload.workspace; root.selectedSpaceId = payload.workspace }
-    if (root.mode === "desktop") return
+    if (root.mode === "desktop") { root.resolveWallpaper(); return }
     root.pendingSelect = payload.select !== "" ? payload.select : ""
     clientsProc.running = true
     Qt.callLater(function () {

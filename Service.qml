@@ -37,6 +37,7 @@ Item {
     id: settingsCache
     property var values: Settings.cloneDefaults()
   }
+  readonly property int dwellMs: settingsCache.values.hotCornerDwellMs
   Component.onCompleted: {
     settingsCache.values = Settings.parse(settingsFile.text)
     service.recoverDesktop()
@@ -106,6 +107,7 @@ Item {
         var verb = data.substring(prefix.length).split(":")[0]
         if (verb === "open") service.trigger("overview")
         else if (verb === "toggle") service.toggle()
+        else if (verb === "toggle-app") service.toggleApp()
         else if (verb === "desktop") service.trigger("desktop")
         else if (verb === "app") service.trigger("app")
         return
@@ -133,6 +135,11 @@ Item {
   function toggle() {
     if (service.shell && typeof service.shell.toggle === "function")
       service.shell.toggle(service.pluginId, "{}")
+  }
+
+  function toggleApp() {
+    if (service.shell && typeof service.shell.toggle === "function")
+      service.shell.toggle(service.pluginId, "{\"app\":\"active\"}")
   }
 
   // ---- hot corners --------------------------------------------------------
@@ -200,7 +207,7 @@ Item {
       }
       Timer {
         id: dwell
-        interval: service.settingsCache.values.hotCornerDwellMs
+        interval: service.dwellMs
         onTriggered: {
           if (!hot.containsMouse || !hot.armed) return
           hot.armed = false
