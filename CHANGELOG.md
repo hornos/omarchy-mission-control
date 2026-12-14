@@ -4,6 +4,45 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.1]
+
+macOS Mission Control polish, GPU/capture leak fixes, and keyboard/search refinements.
+
+### Added
+
+- **Miniature desktop Space cards** — each Space card shows the desktop wallpaper
+  behind monitor‑relative miniature window rectangles.
+- **Floating drag ghost** — dragging a window dims the source tile and shows a
+  floating card with app icon, label, and target space (`→ N`) under the pointer.
+- **Tile app icons & hover actions** — app icon in each tile's title bar and a
+  top‑right hover action pill (Quick Look, Minimize, Close).
+- **Keyboard shortcuts overlay (`?`)** — full shortcut reference card.
+- **Fullscreen toggle (`Shift+F`)** and Quick Look window cycling (`←`/`→`/`[`/`]`).
+- **Smooth entrance motion** — `Style.duration(180)` + `Style.easeOut` scale/fade
+  (respects `omarchy toggle animations`).
+
+### Fixed
+
+- **Quick Look capture leak** — `captureSource` and `live` are now bound only
+  while Quick Look is open.
+- **Live-selected tile dwell (180 ms)** — prevents Screencopy thrashing on weak
+  GPUs while sweeping the pointer across tiles.
+- **Search vs. shortcuts collision** — explicit search mode (`/` or `Ctrl+F` or
+  clicking the search pill) with `Ctrl+Backspace`/`Ctrl+U` editing so typing
+  never triggers single-key actions.
+- **Async race on `{"app":"active"}` & `select`** — resolved after `hyprctl clients -j`
+  completes, with `focusOrder === 0` fallback.
+- **Minimized window restore** — activating a minimized tile restores it to its
+  `omarchy-minimized-from-<N>` origin workspace.
+- **Optimistic drag-to-space** — `applyPendingMoves()` updates tiles and space
+  cards immediately on drop.
+- **Upgraded Quick Look & Show Desktop** — aspect‑preserved Quick Look with
+  metadata header, themed action pills, and click‑outside close; edge‑to‑edge
+  Show Desktop wallpaper.
+- **Service mode tracking** — merged duplicate Hyprland connections, added
+  `modesStale` burst guard, and emitted default + saved layout overrides in
+  `model/space_modes.sh`.
+
 ## [0.1.0]
 
 First working release of the Mission Control shell plugin
