@@ -4,6 +4,40 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.3]
+
+Top-bar Space card interactions and rock-solid drag preview stability.
+
+### Added
+
+- **Bidirectional window highlight** — hovering or selecting a window tile
+  highlights its matching miniature rectangle inside the top Spaces bar
+  (raised above overlapping windows via `z`), and hovering a mini-window
+  highlights its matching bottom tile.
+- **Drag miniature windows between Spaces** — miniature window rectangles in
+  the top Spaces bar can be dragged directly onto another Space card using the
+  shared drag ghost and optimistic move pipeline, while single/double-click
+  still previews/switches the Space.
+
+### Fixed
+
+- **Eliminated bottom preview flicker & icon flashes after dragging** —
+  switched the bottom grid to an in-place diffed `ListModel` (`tileModel`) so
+  rebuilds mutate/move existing rows instead of destroying and recreating
+  `ScreencopyView` delegates.
+- **Prevented preview loss on hidden/resized apps (`foot`, `spotifast`, Chromium/Electron, GTK)**:
+  - `syncToplevelMap()` reuses existing Wayland handles for known addresses
+    and only swaps the map when windows are added/removed (stopping capture
+    rebind storms on `Hyprland.refreshToplevels()`).
+  - Limited `live: true` streaming to non-minimized windows on the active
+    workspace and stopped `live` immediately on `beginWindowDrag()`.
+  - Bound `ScreencopyView.constraintSize` to the fixed container `boxW × boxH`
+    (breaking the `sourceSize` ↔ `constraintSize` resize feedback loop).
+  - Wrapped tile and Quick Look `ScreencopyView`s in `layer.enabled: true`
+    items over the opaque card backing so transparent/resized buffers blend
+    cleanly instead of punching holes through the overlay.
+  - Added bounded self-healing recapture on `ScreencopyView.onStopped`.
+
 ## [0.1.2]
 
 Instant open performance pass and zero-subprocess keybinds.

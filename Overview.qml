@@ -78,10 +78,33 @@ Item {
   // instead of switching. 0 = none (show the whole overview).
   property int selectedSpaceId: 0
   property string dragAddress: ""
+  property int dragSourceWorkspaceId: 0
   property int dropTargetId: 0
   property point dragPoint: Qt.point(-1, -1)
+  property var activeDragHandler: null
+  property double lastDragEndMs: 0
   property string toastText: ""
   property string wallpaperUrl: ""
+
+  // In-place diffed ListModel for the bottom window grid so updates (drag-to-space,
+  // workspace refreshes, title changes) mutate existing rows instead of destroying
+  // and recreating ScreencopyView delegates (which caused flicker + icon flashes).
+  ListModel { id: tileModel }
+
+  // Shared sampler for whichever DragHandler (bottom tile or top mini-window)
+  // is currently dragging, so the floating ghost and target Space card stay live.
+  Timer {
+    id: dragSampler
+    interval: 30
+    repeat: true
+    running: root.activeDragHandler !== null && root.activeDragHandler.active
+    onTriggered: {
+      if (!root.activeDragHandler || !root.activeDragHandler.active) return
+      root.dragPoint = root.activeDragHandler.centroid.scenePosition
+      var hit = root.resolveDropTargetAt(root.dragPoint.x, root.dragPoint.y)
+      root.dropTargetId = (hit > 0 && hit !== root.dragSourceWorkspaceId) ? hit : 0
+    }
+  }
 
   onSelectedIndexChanged: {
     if (!root.opened || !root.cfg().liveSelectedTile) {
@@ -100,8 +123,15 @@ Item {
     id: liveDwellTimer
     interval: 180
     onTriggered: {
-      if (root.opened && root.cfg().liveSelectedTile)
-        root.liveAddress = root.addrAt(root.selectedIndex)
+      if (!root.opened || !root.cfg().liveSelectedTile || root.dragAddress !== "") return
+      var w = root.windowAt(root.selectedIndex)
+      // Only stream live for windows on the active workspace: hidden-workspace
+      // clients (like foot) stop committing frames after a resize/move, which
+      // causes a live ScreencopyView to drop its buffer (hasContent = false).
+      if (w && Number(w.workspaceId) === root.activeWorkspaceId && !w.minimized)
+        root.liveAddress = w.address
+      else
+        root.liveAddress = ""
     }
   }
 
@@ -414,7 +444,9 @@ Item {
           height: spacesBar.height
           radius: root.radius
           clip: true
-          readonly property bool isDropTarget: root.dragAddress !== "" && root.dropTargetId === modelData.id
+          readonly property bool isDropTarget: root.dragAddress !== ""
+            && root.dropTargetId === modelData.id
+            && modelData.id !== root.dragSourceWorkspaceId
           readonly property bool isActive: modelData.active
           readonly property bool isPicked: root.selectedSpaceId === modelData.id && modelData.id > 0
           color: isDropTarget
@@ -454,6 +486,25 @@ Item {
           // resolveDropTargetAt()): QQuick DropArea did not receive drop events for
           // the drag started by a DragHandler inside this layer overlay, so we
           // hit-test the drag position against the space cards instead.
+
+          // Background click handler sits behind miniArea so miniature windows
+          // can be hovered and dragged directly between Space cards.
+          MouseArea {
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            acceptedButtons: Qt.LeftButton | Qt.BackButton
+            // Single click: select + preview. Double click: switch there.
+            onClicked: function (mouse) {
+              if (root.dragAddress !== "" || Date.now() - root.lastDragEndMs < 150) return
+              if (mouse.button === Qt.BackButton) { root.clearSpacePreview(); return }
+              root.focusSpace(spaceCard.modelData)
+            }
+            onDoubleClicked: {
+              if (root.dragAddress !== "" || Date.now() - root.lastDragEndMs < 150) return
+              root.activateSpace(spaceCard.modelData)
+            }
+          }
 
           Item {
             anchors.fill: parent
@@ -508,15 +559,21 @@ Item {
               anchors.right: parent.right
               anchors.bottom: parent.bottom
               Repeater {
+                id: miniRepeater
                 model: root.miniRects(spaceCard.modelData.id, miniArea.width, miniArea.height)
                 delegate: Rectangle {
+                  id: miniWin
                   required property var modelData
+                  required property int index
                   readonly property bool highlighted: root.selectedAddress !== ""
                     && modelData.address === root.selectedAddress
-                  z: highlighted ? 10 : 0
+                  readonly property bool isDragged: root.dragAddress !== ""
+                    && modelData.address === root.dragAddress
+                  z: highlighted ? 100 : (miniRepeater.count - index)
                   x: modelData.x; y: modelData.y
                   width: modelData.width; height: modelData.height
                   radius: Math.max(1, Style.space(2))
+                  opacity: isDragged ? 0.3 : 1.0
                   color: highlighted
                     ? Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.42)
                     : Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.18)
@@ -524,8 +581,40 @@ Item {
                   border.color: highlighted
                     ? root.accent
                     : Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.35)
+                  Behavior on opacity { NumberAnimation { duration: Style.duration(90); easing.type: Easing.OutCubic } }
                   Behavior on color { ColorAnimation { duration: Style.duration(90); easing.type: Easing.OutCubic } }
                   Behavior on border.color { ColorAnimation { duration: Style.duration(90); easing.type: Easing.OutCubic } }
+
+                  DragHandler {
+                    id: miniDrag
+                    target: null
+                    dragThreshold: Style.space(6)
+                    onActiveChanged: {
+                      if (active)
+                        root.beginWindowDrag(miniWin.modelData.address, spaceCard.modelData.id, miniDrag)
+                      else
+                        root.endWindowDrag(miniWin.modelData.address, spaceCard.modelData.id)
+                    }
+                  }
+
+                  MouseArea {
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    acceptedButtons: Qt.LeftButton | Qt.BackButton
+                    cursorShape: miniDrag.active ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+                    onEntered: {
+                      if (root.dragAddress === "") root.selectAddress(miniWin.modelData.address)
+                    }
+                    onClicked: function (mouse) {
+                      if (root.dragAddress !== "" || Date.now() - root.lastDragEndMs < 150) return
+                      if (mouse.button === Qt.BackButton) { root.clearSpacePreview(); return }
+                      root.focusSpace(spaceCard.modelData)
+                    }
+                    onDoubleClicked: {
+                      if (root.dragAddress !== "" || Date.now() - root.lastDragEndMs < 150) return
+                      root.activateSpace(spaceCard.modelData)
+                    }
+                  }
                 }
               }
             }
@@ -562,19 +651,6 @@ Item {
               font.pixelSize: Style.font.caption
               font.bold: true
             }
-          }
-
-          MouseArea {
-            anchors.fill: parent
-            hoverEnabled: true
-            cursorShape: Qt.PointingHandCursor
-            acceptedButtons: Qt.LeftButton | Qt.BackButton
-            // Single click: select + preview. Double click: switch there.
-            onClicked: function (mouse) {
-              if (mouse.button === Qt.BackButton) { root.clearSpacePreview(); return }
-              root.focusSpace(spaceCard.modelData)
-            }
-            onDoubleClicked: root.activateSpace(spaceCard.modelData)
           }
         }
       }
@@ -645,17 +721,26 @@ Item {
           spacing: root.gap
 
           Repeater {
-            model: root.visibleWindows
+            model: tileModel
 
             delegate: BorderSurface {
               id: tile
-              required property var modelData
               required property int index
+              required property string address
+              required property string title
+              required property string app
+              required property string appClass
+              required property int workspaceId
+              required property bool minimized
+              required property string spaceTag
+              required property string badgeText
               readonly property bool selected: root.selectedIndex === index
               readonly property bool captured: index < root.cfg().maxCapturedTiles
-              readonly property var wayland: root.toplevelMap[modelData.address] || null
-              readonly property bool live: !root.quickLook && root.cfg().liveSelectedTile
-                && root.liveAddress !== "" && root.liveAddress === modelData.address
+              readonly property var wayland: root.toplevelMap[tile.address] || null
+              readonly property bool live: !root.quickLook && root.dragAddress === ""
+                && root.cfg().liveSelectedTile
+                && tile.workspaceId === root.activeWorkspaceId && !tile.minimized
+                && root.liveAddress !== "" && root.liveAddress === tile.address
               width: gridFlick.cellW
               height: gridFlick.cellH
               radius: root.radius
@@ -689,13 +774,13 @@ Item {
                 anchors.centerIn: canvas
                 visible: !shot.hasContent
                 implicitSize: Math.min(canvas.width, canvas.height) * 0.4
-                source: root.iconFor(modelData.appClass)
+                source: root.iconFor(tile.appClass)
               }
 
               // One rounded, clipped frame sized to the real window rectangle:
-              // an opaque pad (so glassy windows don't punch through), the
-              // capture, and a consistent rim — so every preview's border looks
-              // identical whether it letterboxes or fills.
+              // an opaque pad + layered ScreencopyView (layer.enabled blends
+              // alpha over the pad so transparent/resized buffers never punch
+              // holes through the overlay to the live desktop).
               Rectangle {
                 id: frame
                 anchors.centerIn: canvas
@@ -708,22 +793,51 @@ Item {
                 border.color: root.previewEdge
                 clip: true
 
-                ScreencopyView {
-                  id: shot
+                Item {
                   anchors.fill: parent
-                  readonly property bool hasAspect: sourceSize.width > 0 && sourceSize.height > 0
-                  readonly property real boxW: Math.max(1, canvas.width - Style.space(10))
-                  readonly property real boxH: Math.max(1, canvas.height - Style.space(10))
-                  readonly property real fit: hasAspect
-                    ? Math.min(boxW / sourceSize.width, boxH / sourceSize.height) : 1
-                  readonly property real previewW: hasAspect ? Math.round(sourceSize.width * fit) : boxW
-                  readonly property real previewH: hasAspect ? Math.round(sourceSize.height * fit) : boxH
-                  captureSource: (tile.captured && root.opened && tile.wayland) ? tile.wayland : null
-                  live: tile.live && root.opened
-                  constraintSize: Qt.size(Math.ceil(previewW * panel.devicePixelRatio),
-                                          Math.ceil(previewH * panel.devicePixelRatio))
-                  paintCursor: false
-                  visible: hasContent
+                  layer.enabled: shot.hasContent
+                  layer.smooth: true
+
+                  ScreencopyView {
+                    id: shot
+                    anchors.fill: parent
+                    readonly property bool hasAspect: sourceSize.width > 0 && sourceSize.height > 0
+                    readonly property real boxW: Math.max(1, canvas.width - Style.space(10))
+                    readonly property real boxH: Math.max(1, canvas.height - Style.space(10))
+                    readonly property real fit: hasAspect
+                      ? Math.min(boxW / sourceSize.width, boxH / sourceSize.height) : 1
+                    readonly property real previewW: hasAspect ? Math.round(sourceSize.width * fit) : boxW
+                    readonly property real previewH: hasAspect ? Math.round(sourceSize.height * fit) : boxH
+                    // Self-healing: a session can stop for legit reasons (live->static
+                    // toggle, resize). Re-arm a static capture a few times with
+                    // backoff so the tile doesn't stay stuck on the fallback icon.
+                    property bool arm: true
+                    property int recaptures: 0
+                    readonly property bool wantCapture: tile.captured && root.opened && !!tile.wayland && arm
+                    captureSource: wantCapture ? tile.wayland : null
+                    live: tile.live && root.opened
+                    // Bound to fixed boxW x boxH (never sourceSize-derived previewW/H)
+                    // to avoid constraintSize <-> sourceSize feedback loops on resize.
+                    constraintSize: Qt.size(Math.ceil(boxW * panel.devicePixelRatio),
+                                            Math.ceil(boxH * panel.devicePixelRatio))
+                    paintCursor: false
+                    visible: hasContent
+                    onHasContentChanged: if (hasContent) recaptures = 0
+                    onStopped: {
+                      if (root.opened && tile.captured && !hasContent && recaptures < 3) {
+                        recaptures++
+                        recaptureTimer.interval = 400 + recaptures * 500
+                        recaptureTimer.restart()
+                      }
+                    }
+                    Timer {
+                      id: recaptureTimer
+                      onTriggered: {
+                        shot.arm = false
+                        Qt.callLater(function () { shot.arm = true })
+                      }
+                    }
+                  }
                 }
               }
 
@@ -740,7 +854,7 @@ Item {
                   id: titleGroup
                   anchors.left: parent.left
                   anchors.leftMargin: Style.space(8)
-                  anchors.right: badgeRow.left
+                  anchors.right: badgeTextItem.visible ? badgeTextItem.left : parent.right
                   anchors.rightMargin: Style.space(10)
                   anchors.verticalCenter: parent.verticalCenter
                   spacing: Style.space(5)
@@ -749,49 +863,43 @@ Item {
                     id: tileIcon
                     anchors.verticalCenter: parent.verticalCenter
                     implicitSize: Style.font.body
-                    source: root.iconFor(modelData.appClass)
+                    source: root.iconFor(tile.appClass)
                     visible: String(source || "") !== ""
                   }
                   Text {
                     id: tileLabel
                     readonly property real iconW: tileIcon.visible ? (tileIcon.implicitSize + parent.spacing) : 0
-                    width: Math.max(0, Math.min(implicitWidth, parent.width - iconW - spaceTag.width - parent.spacing))
+                    width: Math.max(0, Math.min(implicitWidth, parent.width - spaceTagItem.width - iconW - parent.spacing))
                     anchors.verticalCenter: parent.verticalCenter
                     textFormat: Text.PlainText
-                    text: Model.clampText(modelData.title, 80)
+                    text: Model.clampText(tile.title, 80)
                     color: "white"
                     font.family: root.fontFamily
                     font.pixelSize: Style.font.caption
                     elide: Text.ElideRight
                   }
                   Text {
-                    id: spaceTag
+                    id: spaceTagItem
                     anchors.verticalCenter: parent.verticalCenter
                     textFormat: Text.PlainText
-                    text: root.spaceSuffix(modelData)
+                    text: tile.spaceTag
                     color: root.accent
                     font.family: root.fontFamily
                     font.pixelSize: Style.font.caption
                     font.bold: true
                   }
                 }
-                Row {
-                  id: badgeRow
+                Text {
+                  id: badgeTextItem
+                  visible: tile.badgeText !== ""
                   anchors.right: parent.right
                   anchors.rightMargin: Style.space(8)
                   anchors.verticalCenter: parent.verticalCenter
-                  spacing: Style.space(4)
-                  Repeater {
-                    model: root.badges(modelData)
-                    Text {
-                      required property var modelData
-                      textFormat: Text.PlainText
-                      text: modelData
-                      color: root.accent
-                      font.family: root.fontFamily
-                      font.pixelSize: Style.font.caption
-                    }
-                  }
+                  textFormat: Text.PlainText
+                  text: tile.badgeText
+                  color: root.accent
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
                 }
               }
 
@@ -799,30 +907,10 @@ Item {
                 id: tileDrag
                 target: null
                 onActiveChanged: {
-                  if (active) {
-                    root.dragAddress = modelData.address
-                    root.dragPoint = tileDrag.centroid.scenePosition
-                    dragSampler.restart()
-                  } else {
-                    dragSampler.stop()
-                    var target = root.resolveDropTargetAt(root.dragPoint.x, root.dragPoint.y)
-                    if (target > 0 && target !== Number(modelData.workspaceId))
-                      root.moveWindow(modelData.address, target, modelData.app)
-                    root.dragAddress = ""
-                    root.dropTargetId = 0
-                  }
-                }
-              }
-              // Sample the drag position so the hovered space card highlights live
-              // and the release resolves the correct target.
-              Timer {
-                id: dragSampler
-                interval: 30
-                repeat: true
-                running: tileDrag.active
-                onTriggered: {
-                  root.dragPoint = tileDrag.centroid.scenePosition
-                  root.dropTargetId = root.resolveDropTargetAt(root.dragPoint.x, root.dragPoint.y)
+                  if (active)
+                    root.beginWindowDrag(tile.address, tile.workspaceId, tileDrag)
+                  else
+                    root.endWindowDrag(tile.address, tile.workspaceId)
                 }
               }
 
@@ -833,15 +921,15 @@ Item {
                 cursorShape: Qt.PointingHandCursor
                 onPressed: function (mouse) {
                   if (mouse.button === Qt.MiddleButton && root.cfg().enableMiddleClickClose) {
-                    root.closeWindow(modelData.address, modelData.app); return
+                    root.closeWindow(tile.address, tile.app); return
                   }
-                  root.selectedIndex = index
+                  root.selectedIndex = tile.index
                 }
-                onPositionChanged: if (containsMouse) root.selectedIndex = index
+                onPositionChanged: if (containsMouse) root.selectedIndex = tile.index
                 onClicked: function (mouse) {
                   if (mouse.button === Qt.MiddleButton) return
-                  root.selectedIndex = index
-                  root.focusWindow(modelData.address)
+                  root.selectedIndex = tile.index
+                  root.focusWindow(tile.address)
                 }
               }
 
@@ -875,11 +963,11 @@ Item {
                       anchors.margins: -5
                       hoverEnabled: true
                       cursorShape: Qt.PointingHandCursor
-                      onClicked: { root.selectedIndex = index; root.quickLook = true }
+                      onClicked: { root.selectedIndex = tile.index; root.quickLook = true }
                     }
                   }
                   Text {
-                    visible: !modelData.minimized
+                    visible: !tile.minimized
                     textFormat: Text.PlainText
                     text: "−"
                     color: root.foreground
@@ -892,7 +980,7 @@ Item {
                       anchors.margins: -5
                       hoverEnabled: true
                       cursorShape: Qt.PointingHandCursor
-                      onClicked: root.minimizeWindow(modelData.address, modelData.workspaceId, modelData.app)
+                      onClicked: root.minimizeWindow(tile.address, tile.workspaceId, tile.app)
                     }
                   }
                   Text {
@@ -908,7 +996,7 @@ Item {
                       anchors.margins: -5
                       hoverEnabled: true
                       cursorShape: Qt.PointingHandCursor
-                      onClicked: root.closeWindow(modelData.address, modelData.app)
+                      onClicked: root.closeWindow(tile.address, tile.app)
                     }
                   }
                 }
@@ -1160,21 +1248,27 @@ Item {
             border.color: root.previewEdge
             clip: true
 
-            ScreencopyView {
-              id: qlShot
+            Item {
               anchors.fill: parent
-              readonly property bool hasAspect: sourceSize.width > 0 && sourceSize.height > 0
-              readonly property real boxW: Math.max(1, qlCanvas.width - Style.space(16))
-              readonly property real boxH: Math.max(1, qlCanvas.height - Style.space(16))
-              readonly property real fit: hasAspect
-                ? Math.min(boxW / sourceSize.width, boxH / sourceSize.height) : 1
-              readonly property real previewW: hasAspect ? Math.round(sourceSize.width * fit) : boxW
-              readonly property real previewH: hasAspect ? Math.round(sourceSize.height * fit) : boxH
-              captureSource: qlPanel.wayland
-              live: root.quickLook && root.cfg().liveQuickLook && root.opened
-              constraintSize: Qt.size(Math.ceil(previewW * panel.devicePixelRatio),
-                                      Math.ceil(previewH * panel.devicePixelRatio))
-              paintCursor: false
+              layer.enabled: qlShot.hasContent
+              layer.smooth: true
+
+              ScreencopyView {
+                id: qlShot
+                anchors.fill: parent
+                readonly property bool hasAspect: sourceSize.width > 0 && sourceSize.height > 0
+                readonly property real boxW: Math.max(1, qlCanvas.width - Style.space(16))
+                readonly property real boxH: Math.max(1, qlCanvas.height - Style.space(16))
+                readonly property real fit: hasAspect
+                  ? Math.min(boxW / sourceSize.width, boxH / sourceSize.height) : 1
+                readonly property real previewW: hasAspect ? Math.round(sourceSize.width * fit) : boxW
+                readonly property real previewH: hasAspect ? Math.round(sourceSize.height * fit) : boxH
+                captureSource: qlPanel.wayland
+                live: root.quickLook && root.cfg().liveQuickLook && root.opened
+                constraintSize: Qt.size(Math.ceil(boxW * panel.devicePixelRatio),
+                                        Math.ceil(boxH * panel.devicePixelRatio))
+                paintCursor: false
+              }
             }
           }
         }
@@ -1439,15 +1533,7 @@ Item {
     var fb = Model.blockOf(root.activeWorkspaceId)
     root.focusedBlock = fb < 0 ? 0 : fb
 
-    var map = ({})
-    var tls = Hyprland.toplevels ? Hyprland.toplevels.values : []
-    for (var i = 0; i < tls.length; i++) {
-      var t = tls[i]
-      if (!t) continue
-      var a = Model.ensure0x(t.address)
-      if (a !== "") map[a] = t.wayland ? t.wayland : t
-    }
-    root.toplevelMap = map
+    root.syncToplevelMap()
 
     var wss = Hyprland.workspaces ? Hyprland.workspaces.values : []
     var wsList = []
@@ -1495,10 +1581,55 @@ Item {
     var before = root.addrAt(root.selectedIndex)
     var filtered = Model.filterWindows(base, root.query)
     root.visibleWindows = filtered
+    root.syncTileModel(filtered)
     root.appChipGroups = Model.appGroups(root.scopeWindows(root.windows))
     var addrs = filtered.map(function (w) { return w.address })
     if (filtered.length === 0) root.selectedIndex = -1
     else root.selectedIndex = Model.selectionAfterChange(addrs, before, Math.max(0, root.selectedIndex))
+  }
+
+  // Diff `tileModel` in place by window address so existing ScreencopyView
+  // delegates are moved/updated instead of destroyed and recreated on drag.
+  function syncTileModel(list) {
+    var want = ({})
+    for (var i = 0; i < list.length; i++) want[list[i].address] = true
+
+    // 1. Remove rows no longer present.
+    for (var r = tileModel.count - 1; r >= 0; r--) {
+      if (!want[tileModel.get(r).address]) tileModel.remove(r)
+    }
+
+    // 2. Move/update existing rows in place, or insert new ones.
+    for (var k = 0; k < list.length; k++) {
+      var w = list[k]
+      var row = {
+        address: String(w.address || ""),
+        title: String(w.title || ""),
+        app: String(w.app || ""),
+        appClass: String(w.appClass || ""),
+        workspaceId: Number(w.workspaceId) || 0,
+        minimized: w.minimized === true,
+        spaceTag: root.spaceSuffix(w),
+        badgeText: root.badges(w).join(" ")
+      }
+      var found = -1
+      for (var j = k; j < tileModel.count; j++) {
+        if (tileModel.get(j).address === row.address) { found = j; break }
+      }
+      if (found >= 0) {
+        if (found !== k) tileModel.move(found, k, 1)
+        var cur = tileModel.get(k)
+        if (cur.title !== row.title) tileModel.setProperty(k, "title", row.title)
+        if (cur.app !== row.app) tileModel.setProperty(k, "app", row.app)
+        if (cur.appClass !== row.appClass) tileModel.setProperty(k, "appClass", row.appClass)
+        if (cur.workspaceId !== row.workspaceId) tileModel.setProperty(k, "workspaceId", row.workspaceId)
+        if (cur.minimized !== row.minimized) tileModel.setProperty(k, "minimized", row.minimized)
+        if (cur.spaceTag !== row.spaceTag) tileModel.setProperty(k, "spaceTag", row.spaceTag)
+        if (cur.badgeText !== row.badgeText) tileModel.setProperty(k, "badgeText", row.badgeText)
+      } else {
+        tileModel.insert(k, row)
+      }
+    }
   }
 
   function sortCurrentFirst(list, currentId) {
@@ -1577,15 +1708,29 @@ Item {
   //  Actions
   // ======================================================================
   function syncToplevelMap() {
+    var prev = root.toplevelMap || ({})
     var map = ({})
     var tls = Hyprland.toplevels ? Hyprland.toplevels.values : []
     for (var i = 0; i < tls.length; i++) {
       var t = tls[i]
       if (!t) continue
       var a = Model.ensure0x(t.address)
-      if (a !== "") map[a] = t.wayland ? t.wayland : t
+      if (a === "") continue
+      // Reuse the previously bound handle for known addresses. refreshToplevels()
+      // recreates wrapper objects while the underlying window (and its capture
+      // resource) is unchanged — rebinding captureSource would restart every
+      // ScreencopyView session. Hidden windows (e.g. Chromium apps like Spotify)
+      // never re-commit frames while off-screen, so a restarted capture can
+      // leave a healthy preview stuck on the fallback icon forever.
+      map[a] = prev[a] || (t.wayland ? t.wayland : t)
     }
-    root.toplevelMap = map
+    // Only swap the map when the address *set* changed (window opened/closed).
+    var differs = false
+    for (var k in map) { if (!(k in prev)) { differs = true; break } }
+    if (!differs) {
+      for (var p in prev) { if (!(p in map)) { differs = true; break } }
+    }
+    if (differs) root.toplevelMap = map
   }
 
   function open(payloadJson) {
@@ -1599,7 +1744,9 @@ Item {
     root.quickLook = false
     root.showHelp = false
     root.dragAddress = ""
+    root.dragSourceWorkspaceId = 0
     root.dropTargetId = 0
+    root.activeDragHandler = null
     root.liveAddress = ""
     liveDwellTimer.stop()
     root.selectedSpaceId = 0
@@ -1634,7 +1781,9 @@ Item {
     root.selectedIndex = -1
     root.selectedSpaceId = 0
     root.dragAddress = ""
+    root.dragSourceWorkspaceId = 0
     root.dropTargetId = 0
+    root.activeDragHandler = null
     root.query = ""
     root.appFilter = ""
     root.mode = "overview"
@@ -1709,6 +1858,35 @@ Item {
     if (label) root.toast(strings.t("toast.moved").replace("%1", label).replace("%2", Model.slotOf(workspaceId)))
     root.ignoreWorkspaceUntil = Date.now() + 500
     root.queueRefresh(460)
+  }
+
+  // Shared drag lifecycle used by both bottom window tiles and top Space-card
+  // miniature windows.
+  function beginWindowDrag(address, sourceWorkspaceId, handler) {
+    liveDwellTimer.stop()
+    root.liveAddress = ""
+    root.dragAddress = Model.ensure0x(address)
+    root.dragSourceWorkspaceId = Number(sourceWorkspaceId) || 0
+    root.activeDragHandler = handler
+    if (handler) root.dragPoint = handler.centroid.scenePosition
+    var hit = root.resolveDropTargetAt(root.dragPoint.x, root.dragPoint.y)
+    root.dropTargetId = (hit > 0 && hit !== root.dragSourceWorkspaceId) ? hit : 0
+    dragSampler.restart()
+  }
+
+  function endWindowDrag(address, sourceWorkspaceId) {
+    dragSampler.stop()
+    var addr = Model.ensure0x(address)
+    if (root.activeDragHandler) root.dragPoint = root.activeDragHandler.centroid.scenePosition
+    var target = root.resolveDropTargetAt(root.dragPoint.x, root.dragPoint.y)
+    var src = Number(sourceWorkspaceId) || root.dragSourceWorkspaceId
+    if (addr !== "" && target > 0 && target !== src)
+      root.moveWindow(addr, target, root.labelFor(addr))
+    root.dragAddress = ""
+    root.dragSourceWorkspaceId = 0
+    root.dropTargetId = 0
+    root.activeDragHandler = null
+    root.lastDragEndMs = Date.now()
   }
 
   // Resolve which space card is under a scene point (DragHandler centroid).
