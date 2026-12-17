@@ -66,6 +66,7 @@ Item {
   property int focusedBlock: 0
   property string focusedMonitorName: ""
   property int selectedIndex: -1
+  readonly property string selectedAddress: root.dragAddress === "" ? root.addrAt(root.selectedIndex) : ""
   property bool quickLook: false
   property bool showHelp: false
   property bool searchActive: false
@@ -510,12 +511,21 @@ Item {
                 model: root.miniRects(spaceCard.modelData.id, miniArea.width, miniArea.height)
                 delegate: Rectangle {
                   required property var modelData
+                  readonly property bool highlighted: root.selectedAddress !== ""
+                    && modelData.address === root.selectedAddress
+                  z: highlighted ? 10 : 0
                   x: modelData.x; y: modelData.y
                   width: modelData.width; height: modelData.height
                   radius: Math.max(1, Style.space(2))
-                  color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.18)
-                  border.width: 1
-                  border.color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.35)
+                  color: highlighted
+                    ? Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.42)
+                    : Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.18)
+                  border.width: highlighted ? Math.max(2, Style.space(2)) : 1
+                  border.color: highlighted
+                    ? root.accent
+                    : Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.35)
+                  Behavior on color { ColorAnimation { duration: Style.duration(90); easing.type: Easing.OutCubic } }
+                  Behavior on border.color { ColorAnimation { duration: Style.duration(90); easing.type: Easing.OutCubic } }
                 }
               }
             }
