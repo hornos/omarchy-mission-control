@@ -47,7 +47,7 @@ test("appLabel", () => {
 
 test("normalizeClients filters and sorts", () => {
   const clients = [
-    { address: "0x1", mapped: true, class: "org.mozilla.firefox", title: "Inbox", workspace: { id: 2, name: "2" }, at: [10, 20], size: [800, 600], focusHistoryID: 5 },
+    { address: "0x1", mapped: true, class: "org.mozilla.firefox", title: "Inbox", workspace: { id: 2, name: "2" }, at: [10, 20], size: [800, 600], pid: 4242, focusHistoryID: 5 },
     { address: "0x2", mapped: true, class: "foot", title: "zsh", workspace: { id: 1, name: "1" }, at: [0, 0], size: [1000, 500], focusHistoryID: 1 },
     { address: "0x3", mapped: false, class: "hidden", workspace: { id: 1, name: "1" } },
     { address: "0x4", mapped: true, class: "stash", workspace: { id: -99, name: "special:minimized" }, at: [0, 0], size: [10, 10], focusHistoryID: 3 },
@@ -57,6 +57,8 @@ test("normalizeClients filters and sorts", () => {
   assert.deepEqual(rows.map(r => r.address), ["0x2", "0x1"], "sorted by focus order")
   assert.equal(rows[0].workspaceId, 1)
   assert.equal(rows[0].app, "Foot")
+  assert.equal(rows[0].pid, 0)
+  assert.equal(rows[1].pid, 4242)
 
   const withMin = model.normalizeClients(clients, { includeSpecial: true })
   assert.ok(withMin.some(r => r.minimized && r.address === "0x4"))

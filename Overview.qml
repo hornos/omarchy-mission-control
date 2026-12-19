@@ -55,6 +55,7 @@ Item {
   property var appChipGroups: []
   property var toplevelMap: ({})
   property var pendingMoves: []
+  property var detachingAddresses: ({})
   property int ignoreWorkspaceUntil: 0
 
   // ---- ui state -----------------------------------------------------------
@@ -69,6 +70,7 @@ Item {
   readonly property string selectedAddress: root.dragAddress === "" ? root.addrAt(root.selectedIndex) : ""
   property bool quickLook: false
   property bool showHelp: false
+  property var killTarget: null
   property bool searchActive: false
   property bool pendingAppActive: false
   // Delayed live-capture address so sweeping the pointer across tiles does not
@@ -175,6 +177,7 @@ Item {
   property color background: Color.menu.background
   property color foreground: Color.menu.text
   property color accent: Color.accent
+  property color urgent: Color.urgent
   property color selectedText: Color.menu.selectedText
   property color cardFill: Color.menu.selectedBackground
   property color borderColor: Color.menu.border
@@ -999,6 +1002,22 @@ Item {
                       onClicked: root.closeWindow(tile.address, tile.app)
                     }
                   }
+                  Text {
+                    textFormat: Text.PlainText
+                    text: "󰚌"
+                    color: killHover.containsMouse ? root.urgent : root.foreground
+                    opacity: killHover.containsMouse ? 1 : 0.78
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.bodySmall
+                    MouseArea {
+                      id: killHover
+                      anchors.fill: parent
+                      anchors.margins: -5
+                      hoverEnabled: true
+                      cursorShape: Qt.PointingHandCursor
+                      onClicked: root.requestKill(tile.address)
+                    }
+                  }
                 }
               }
             }
@@ -1285,23 +1304,28 @@ Item {
             anchors.centerIn: parent
             spacing: Style.space(10)
             Repeater {
-              model: ["focus", "close", "minimize", "float", "fullscreen"]
+              model: ["focus", "close", "kill", "minimize", "float", "fullscreen"]
               delegate: Rectangle {
                 required property var modelData
+                readonly property bool isDestructive: modelData === "kill"
                 width: qlActText.implicitWidth + Style.space(18)
                 height: qlActText.implicitHeight + Style.space(10)
                 radius: height / 2
                 color: qlActMouse.containsMouse
-                  ? Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.25)
+                  ? (isDestructive
+                      ? Qt.rgba(root.urgent.r, root.urgent.g, root.urgent.b, 0.28)
+                      : Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.25))
                   : root.cardFill
                 border.width: 1
-                border.color: qlActMouse.containsMouse ? root.accent : root.borderColor
+                border.color: qlActMouse.containsMouse
+                  ? (isDestructive ? root.urgent : root.accent)
+                  : root.borderColor
                 Text {
                   id: qlActText
                   anchors.centerIn: parent
                   textFormat: Text.PlainText
                   text: root.actionLabel(modelData)
-                  color: root.foreground
+                  color: isDestructive && qlActMouse.containsMouse ? root.urgent : root.foreground
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.bodySmall
                 }
@@ -1378,7 +1402,8 @@ Item {
               ["/  or  Ctrl+F", "Search windows"],
               ["a  /  w", "App Exposé / All apps"],
               ["d  /  g", "Show Desktop / All displays"],
-              ["x  /  m", "Close / Minimize window"],
+              ["x  /  Shift+X", "Close / Force kill (-9)"],
+              ["m", "Minimize window"],
               ["f  /  Shift+F", "Toggle float / Fullscreen"],
               ["Esc", "Back / Clear / Close"]
             ]
@@ -1416,6 +1441,155 @@ Item {
             opacity: 0.55
             font.family: root.fontFamily
             font.pixelSize: Style.font.caption
+          }
+        }
+      }
+    }
+
+    // ---------------- Force kill (-9) confirmation modal -------------------
+    Item {
+      id: killModal
+      anchors.fill: parent
+      visible: root.killTarget !== null && root.opened
+      z: 18
+
+      Rectangle {
+        anchors.fill: parent
+        color: Qt.rgba(0, 0, 0, 0.45)
+      }
+
+      MouseArea {
+        anchors.fill: parent
+        onClicked: root.killTarget = null
+      }
+
+      BorderSurface {
+        anchors.centerIn: parent
+        width: Math.min(Style.space(440), parent.width - root.outerMargin * 2)
+        height: killCol.implicitHeight + Style.space(40)
+        radius: root.radius
+        color: Qt.rgba(root.background.r, root.background.g, root.background.b, 0.97)
+        borderSpec: Border.surfaceSpec("menu", "border", root.urgent, Math.max(2, Style.space(2)))
+
+        MouseArea { anchors.fill: parent }
+
+        Column {
+          id: killCol
+          anchors.centerIn: parent
+          width: parent.width - Style.space(40)
+          spacing: Style.space(12)
+
+          Row {
+            width: parent.width
+            spacing: Style.space(10)
+            Text {
+              anchors.verticalCenter: parent.verticalCenter
+              textFormat: Text.PlainText
+              text: "󰚌"
+              color: root.urgent
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.heading
+            }
+            Text {
+              anchors.verticalCenter: parent.verticalCenter
+              width: parent.width - Style.space(32)
+              textFormat: Text.PlainText
+              text: root.killTarget
+                ? strings.t("kill.title").replace("%1", Model.clampText(root.killTarget.app || root.killTarget.title, 40))
+                : ""
+              color: root.foreground
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.subtitle
+              font.bold: true
+              elide: Text.ElideRight
+            }
+          }
+
+          Text {
+            width: parent.width
+            visible: root.killTarget !== null && (root.killTarget.title !== "" || root.killTarget.pid > 0)
+            textFormat: Text.PlainText
+            text: root.killTarget
+              ? (Model.clampText(root.killTarget.title || "", 72)
+                 + (root.killTarget.pid > 0 ? "  ·  PID " + String(root.killTarget.pid) : ""))
+              : ""
+            color: root.accent
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
+            elide: Text.ElideRight
+          }
+
+          Text {
+            width: parent.width
+            wrapMode: Text.WordWrap
+            textFormat: Text.PlainText
+            text: strings.t("kill.body")
+            color: root.foreground
+            opacity: 0.8
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.bodySmall
+          }
+
+          Row {
+            anchors.right: parent.right
+            spacing: Style.space(10)
+
+            Rectangle {
+              id: killCancelBtn
+              width: killCancelLabel.implicitWidth + Style.space(24)
+              height: killCancelLabel.implicitHeight + Style.space(12)
+              radius: height / 2
+              color: killCancelMouse.containsMouse
+                ? Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.16)
+                : root.cardFill
+              border.width: 1
+              border.color: root.borderColor
+              Text {
+                id: killCancelLabel
+                anchors.centerIn: parent
+                textFormat: Text.PlainText
+                text: strings.t("kill.cancel") + " (Esc)"
+                color: root.foreground
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.bodySmall
+              }
+              MouseArea {
+                id: killCancelMouse
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.killTarget = null
+              }
+            }
+
+            Rectangle {
+              id: killConfirmBtn
+              width: killConfirmLabel.implicitWidth + Style.space(24)
+              height: killConfirmLabel.implicitHeight + Style.space(12)
+              radius: height / 2
+              color: killConfirmMouse.containsMouse
+                ? root.urgent
+                : Qt.rgba(root.urgent.r, root.urgent.g, root.urgent.b, 0.85)
+              border.width: 1
+              border.color: root.urgent
+              Text {
+                id: killConfirmLabel
+                anchors.centerIn: parent
+                textFormat: Text.PlainText
+                text: "󰚌 " + strings.t("kill.confirm") + " (Enter)"
+                color: root.background
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.bodySmall
+                font.bold: true
+              }
+              MouseArea {
+                id: killConfirmMouse
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.confirmKill()
+              }
+            }
           }
         }
       }
@@ -1709,6 +1883,7 @@ Item {
   // ======================================================================
   function syncToplevelMap() {
     var prev = root.toplevelMap || ({})
+    var detaching = root.detachingAddresses || ({})
     var map = ({})
     var tls = Hyprland.toplevels ? Hyprland.toplevels.values : []
     for (var i = 0; i < tls.length; i++) {
@@ -1716,6 +1891,7 @@ Item {
       if (!t) continue
       var a = Model.ensure0x(t.address)
       if (a === "") continue
+      if (detaching[a]) continue
       // Reuse the previously bound handle for known addresses. refreshToplevels()
       // recreates wrapper objects while the underlying window (and its capture
       // resource) is unchanged — rebinding captureSource would restart every
@@ -1724,11 +1900,14 @@ Item {
       // leave a healthy preview stuck on the fallback icon forever.
       map[a] = prev[a] || (t.wayland ? t.wayland : t)
     }
-    // Only swap the map when the address *set* changed (window opened/closed).
+    // Swap the map when the address set changed (window opened/closed) or any
+    // address was dropped for detaching (kill/close).
     var differs = false
     for (var k in map) { if (!(k in prev)) { differs = true; break } }
     if (!differs) {
-      for (var p in prev) { if (!(p in map)) { differs = true; break } }
+      for (var p in prev) {
+        if (!(p in map) || detaching[p]) { differs = true; break }
+      }
     }
     if (differs) root.toplevelMap = map
   }
@@ -1743,6 +1922,7 @@ Item {
     root.pendingAppActive = (payload.app === "active")
     root.quickLook = false
     root.showHelp = false
+    root.killTarget = null
     root.dragAddress = ""
     root.dragSourceWorkspaceId = 0
     root.dropTargetId = 0
@@ -1775,6 +1955,7 @@ Item {
     root.opened = false
     root.quickLook = false
     root.showHelp = false
+    root.killTarget = null
     root.searchActive = false
     root.pendingAppActive = false
     root.trackingGesture = false
@@ -1836,10 +2017,82 @@ Item {
     doDispatch(Dispatch.focusWindow(address))
     dismiss()
   }
+  // Detach a window's ScreencopyView BEFORE Hyprland kills/closes it.
+  // Killing a window with SIGKILL while Quickshell still holds its Wayland
+  // foreign-toplevel handle causes a fatal `wl_display: invalid object` error
+  // that exits and restarts omarchy-shell.
+  function detachWindow(address) {
+    var a = Model.ensure0x(address)
+    if (a === "") return
+    liveDwellTimer.stop()
+    if (root.liveAddress === a) root.liveAddress = ""
+    if (root.quickLook && root.addrAt(root.selectedIndex) === a) root.quickLook = false
+    var det = Object.assign({}, root.detachingAddresses)
+    det[a] = true
+    root.detachingAddresses = det
+    // Drop from toplevelMap so ScreencopyView.captureSource becomes null immediately.
+    var prev = root.toplevelMap || ({})
+    if (a in prev) {
+      var next = ({})
+      for (var k in prev) if (k !== a) next[k] = prev[k]
+      root.toplevelMap = next
+    }
+    // Remove its row from tileModel so the delegate tears down cleanly now.
+    for (var r = tileModel.count - 1; r >= 0; r--) {
+      if (tileModel.get(r).address === a) tileModel.remove(r)
+    }
+  }
+
+  property string pendingTerminateExpr: ""
+  property string pendingTerminateAddr: ""
+  Timer {
+    id: terminateTimer
+    interval: 75
+    onTriggered: {
+      var expr = root.pendingTerminateExpr
+      var addr = root.pendingTerminateAddr
+      root.pendingTerminateExpr = ""
+      root.pendingTerminateAddr = ""
+      if (expr !== "") root.doDispatch(expr)
+      if (addr !== "") {
+        var det = Object.assign({}, root.detachingAddresses)
+        delete det[addr]
+        root.detachingAddresses = det
+      }
+      root.queueRefresh(180)
+    }
+  }
+
   function closeWindow(address, label) {
-    doDispatch(Dispatch.closeWindow(address))
+    var expr = Dispatch.closeWindow(address)
+    if (expr === "") return
+    root.detachWindow(address)
     if (label) root.toast(strings.t("toast.closed").replace("%1", label))
-    root.queueRefresh()
+    root.pendingTerminateAddr = Model.ensure0x(address)
+    root.pendingTerminateExpr = expr
+    terminateTimer.restart()
+  }
+  function requestKill(address) {
+    var win = root.windowByAddress(address)
+    if (!win) return
+    root.killTarget = {
+      address: win.address,
+      app: win.app || win.title || "Window",
+      title: win.title || "",
+      pid: Number(win.pid) || 0
+    }
+  }
+  function confirmKill() {
+    var target = root.killTarget
+    root.killTarget = null
+    if (!target || !target.address) return
+    var expr = Dispatch.killWindow(target.address)
+    if (expr === "") return
+    root.detachWindow(target.address)
+    if (target.app) root.toast(strings.t("toast.killed").replace("%1", target.app))
+    root.pendingTerminateAddr = Model.ensure0x(target.address)
+    root.pendingTerminateExpr = expr
+    terminateTimer.restart()
   }
   function minimizeWindow(address, workspaceId, label) {
     doDispatchList(Dispatch.minimizeWindow(address, workspaceId))
@@ -1977,6 +2230,7 @@ Item {
   function actionLabel(kind) {
     if (kind === "focus") return strings.t("action.focus")
     if (kind === "close") return strings.t("action.close")
+    if (kind === "kill") return strings.t("action.kill")
     if (kind === "minimize") return strings.t("action.minimize")
     if (kind === "float") return strings.t("action.float")
     if (kind === "fullscreen") return strings.t("action.fullscreen")
@@ -1987,6 +2241,7 @@ Item {
     if (!w) return
     if (kind === "focus") root.focusWindow(w.address)
     else if (kind === "close") { root.closeWindow(w.address, w.app); root.quickLook = false }
+    else if (kind === "kill") root.requestKill(w.address)
     else if (kind === "minimize") { root.minimizeWindow(w.address, w.workspaceId, w.app); root.quickLook = false }
     else if (kind === "float") root.toggleFloat(w.address)
     else if (kind === "fullscreen") root.toggleFullscreen(w.address)
@@ -2004,6 +2259,16 @@ Item {
     var ctrl = (event.modifiers & Qt.ControlModifier) !== 0
     var shift = (event.modifiers & Qt.ShiftModifier) !== 0
     var alt = (event.modifiers & Qt.AltModifier) !== 0
+
+    // Force-kill confirmation modal captures all keys until resolved.
+    if (root.killTarget !== null) {
+      if (event.key === Qt.Key_Escape || event.key === Qt.Key_N) {
+        root.killTarget = null
+      } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Y) {
+        root.confirmKill()
+      }
+      event.accepted = true; return
+    }
 
     if (event.key === Qt.Key_Escape) {
       if (root.quickLook) root.quickLook = false
@@ -2041,6 +2306,7 @@ Item {
         if (qw) root.focusWindow(qw.address)
         event.accepted = true; return
       }
+      if (event.key === Qt.Key_X && shift) { root.quickLookAction("kill"); event.accepted = true; return }
       if (event.key === Qt.Key_X) { root.quickLookAction("close"); event.accepted = true; return }
       if (event.key === Qt.Key_M) { root.quickLookAction("minimize"); event.accepted = true; return }
       if (event.key === Qt.Key_F && shift) { root.quickLookAction("fullscreen"); event.accepted = true; return }
@@ -2104,6 +2370,7 @@ Item {
       if (count > 0) { if (root.selectedIndex < 0) root.selectedIndex = 0; root.quickLook = true }
       event.accepted = true; return
     }
+    if (event.key === Qt.Key_X && shift) { var wk = root.windowAt(root.selectedIndex); if (wk) root.requestKill(wk.address); event.accepted = true; return }
     if (event.key === Qt.Key_X) { var wx = root.windowAt(root.selectedIndex); if (wx) root.closeWindow(wx.address, wx.app); event.accepted = true; return }
     if (event.key === Qt.Key_M) { var wm = root.windowAt(root.selectedIndex); if (wm) root.minimizeWindow(wm.address, wm.workspaceId, wm.app); event.accepted = true; return }
     if (event.key === Qt.Key_F && shift) { var wfs = root.windowAt(root.selectedIndex); if (wfs) root.toggleFullscreen(wfs.address); event.accepted = true; return }

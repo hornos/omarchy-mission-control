@@ -135,6 +135,7 @@ function normalizeClients(clients, opts) {
       fullscreen: fullscreen,
       pinned: c.pinned === true,
       grouped: grouped,
+      pid: Number(c.pid) > 0 ? Math.floor(Number(c.pid)) : 0,
       tags: tags,
       focusOrder: typeof c.focusHistoryID === "number" ? c.focusHistoryID : 9999,
       haystack: (appLabel(c) + " " + String(c.class || "") + " " + String(c.title || "")).toLowerCase()

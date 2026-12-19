@@ -4,6 +4,32 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.4]
+
+Force Kill (`kill -9`) with confirmation, plus shell crash fix for kill/close.
+
+### Added
+
+- **Force Kill button** — each window tile's hover action pill and Quick Look
+  now include a `󰚌 Force Kill` action (`Shift+X` shortcut, also documented in
+  the `?` help card).
+- **Force Kill confirmation modal** — centered themed popup displaying the app
+  name, window title, `PID`, SIGKILL warning text, and `Cancel (Esc)` /
+  `Kill (-9) (Enter)` buttons (with `Y`/`N` keys and click-outside to cancel).
+- **`model.pid`** preserved on normalized windows to display the PID in the
+  confirmation modal.
+
+### Fixed
+
+- **omarchy-shell restart on Kill / Close** — Dispatching `hl.dsp.window.kill`
+  (SIGKILL) while Quickshell still held an active `ScreencopyView` session on
+  that window's Wayland foreign-toplevel object caused a fatal
+  `wl_display: invalid object` protocol error that exited and restarted
+  `omarchy-shell`. Added `detachWindow()` which stops live capture, clears
+  `captureSource` and removes the tile delegate *before* sending the kill or
+  close signal through a 75 ms `terminateTimer`, ensuring only the targeted app
+  terminates safely.
+
 ## [0.1.3]
 
 Top-bar Space card interactions and rock-solid drag preview stability.

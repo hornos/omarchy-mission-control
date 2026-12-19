@@ -17,6 +17,7 @@
 
   "action.focus": "Focus",
   "action.close": "Close",
+  "action.kill": "Force kill",
   "action.minimize": "Minimize",
   "action.float": "Toggle floating",
   "action.fullscreen": "Toggle fullscreen",
@@ -26,8 +27,14 @@
   "toast.moved": "Moved %1 to space %2",
   "toast.minimized": "Minimized %1",
   "toast.closed": "Closed %1",
+  "toast.killed": "Killed %1",
   "toast.noActive": "No active window",
   "toast.desktopHint": "Desktop — click or press Esc to return",
+
+  "kill.title": "Force kill %1?",
+  "kill.body": "Sends SIGKILL (kill -9) to the process. Unsaved work and other windows sharing this PID will be lost.",
+  "kill.cancel": "Cancel",
+  "kill.confirm": "Kill (-9)",
 
   "badge.minimized": "Minimized",
   "badge.fullscreen": "Fullscreen",
